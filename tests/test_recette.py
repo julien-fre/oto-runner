@@ -235,3 +235,66 @@ def test_un_recu_qui_porte_une_erreur_est_un_echec():
     """Vu en e2e local : `invalid_input` (arguments refusés, non rejouable) sortait `partial`."""
     assert recette.issue_du_recu({"stopped": "invalid_input", "error": "unrecognized field"}) == "failed"
     assert recette.issue_du_recu({"stopped": "call_refused", "error": "x"}) == "failed"
+
+
+# ── Le report : refusé AVANT de démarrer, le travail retourne à la file ──────
+
+class _FauxBackendAvecReport(_FauxBackend):
+    def defer(self, job_id, retry_after, reason):
+        self.gestes.append(("defer", job_id, retry_after, reason))
+        return {"ok": True, "status": "pending", "reports": 1}
+
+
+@pytest.mark.parametrize("statut,code", [(429, "sandbox_busy"), (429, "rate_limited"),
+                                         (503, "route_busy")])
+def test_un_refus_avant_demarrage_reporte_le_travail(mcps, statut, code):
+    """Le bac à sable plein (ou la route lourde) : rien n'a tourné. Le travail est
+    reporté avec le Retry-After du serveur, le run clos `blocked`, jamais conclu."""
+    b = _FauxBackendAvecReport(refus=BackendError(f"/api/me/recipes → {statut} : plein",
+                                                  status=statut, code=code, retry_after=42))
+    W._traiter(b, _job(), recette)
+    assert b.noms() == ["extend", "bind_run", "run_recipe", "defer"]
+    _, job_id, attente, raison = b.gestes[-1]
+    assert job_id == 11 and attente == 42 and raison.startswith(code)
+    fin = [a for a in mcps[0].appels if a[0] == "run_finish"][0][1]
+    assert fin["outcome"] == "blocked" and fin["note"].startswith(f"deferred: {code}")
+
+
+def test_un_refus_sans_retry_after_reporte_avec_l_attente_par_defaut(mcps):
+    b = _FauxBackendAvecReport(refus=BackendError("plein", status=429, code="sandbox_busy"))
+    W._traiter(b, _job(), recette)
+    assert b.gestes[-1][2] == recette.ATTENTE_PAR_DEFAUT_S
+
+
+def test_un_autre_refus_reste_un_echec(mcps):
+    b = _FauxBackendAvecReport(refus=BackendError("x", status=409, code="recipe_not_published"))
+    with pytest.raises(recette.RecetteRefusee):
+        W._traiter(b, _job(), recette)
+    assert "defer" not in b.noms()
+
+
+def test_sans_verbe_de_report_le_refus_reste_un_echec(mcps):
+    """Une file qui ne sait pas reporter (mode direct) : l'échec nommé, comme avant."""
+    b = _FauxBackend(refus=BackendError("plein", status=429, code="sandbox_busy"))
+    with pytest.raises(recette.RecetteRefusee):
+        W._traiter(b, _job(), recette)
+
+
+def test_le_retry_after_est_lu_dans_le_corps_ou_l_en_tete(monkeypatch):
+    class _R:
+        def __init__(self, corps, entetes):
+            self.status_code, self._c, self.headers, self.text = 429, corps, entetes, ""
+            self.content = b"x"
+
+        def json(self):
+            return self._c
+
+    b = Backend(base="http://x", token="t")
+    for corps, entetes, attendu in [
+            ({"error": "sandbox_busy", "details": {"retry_after_seconds": 17}}, {}, 17),
+            ({"error": "route_busy"}, {"Retry-After": "2"}, 2),
+            ({"error": "rate_limited"}, {}, None)]:
+        monkeypatch.setattr(b, "_reseau", lambda *a, _r=_R(corps, entetes), **k: _r)
+        with pytest.raises(BackendError) as e:
+            b.run_recipe({"op": "run"}, token="t", org=1)
+        assert e.value.retry_after == attendu and e.value.code == corps["error"]

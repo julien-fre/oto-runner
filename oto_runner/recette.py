@@ -60,6 +60,15 @@ def depot() -> str:
     return DEPOT
 
 
+#: Les refus du serveur qui disent « rien n'a démarré, réessaie plus tard » : le bac à
+#: sable plein (`functions/places.py`) et les bornes de la route lourde
+#: (`api/routes_lourdes.py`). Le travail est alors REPORTÉ (`op=defer`), jamais conclu.
+REFUS_AVANT_DEMARRAGE = frozenset({(429, "sandbox_busy"), (429, "rate_limited"),
+                                   (503, "route_busy")})
+#: L'attente quand le refus ne dit pas combien (le serveur la borne à 5–600 s).
+ATTENTE_PAR_DEFAUT_S = 30
+
+
 class RecetteNonRejouee(RuntimeError):
     """`recipe_job_not_replayed` : un travail de recette re-réservé n'est jamais rejoué."""
 
@@ -157,6 +166,18 @@ def traiter(backend, job: dict, file, note, tenu, mcp_factory) -> None:
         reponse = backend.run_recipe(corps, token=jeton, org=org, run=run_id,
                                      wall_s=ECHEANCE_S)
     except BackendError as e:
+        # Refusé AVANT de démarrer (bac à sable plein, route lourde au plafond) : rien n'a
+        # tourné, le travail retourne à la file au lieu de mourir sur son unique tentative.
+        reporter = getattr(file, "defer", None)
+        if (e.status, e.code) in REFUS_AVANT_DEMARRAGE and reporter is not None:
+            attente = e.retry_after if e.retry_after is not None else ATTENTE_PAR_DEFAUT_S
+            raison = f"{e.code}: {e}"
+            cloture = conclusion.clore(tenu, "blocked", note=f"deferred: {raison}"[
+                :conclusion._NOTE_MAX], job_id=job.get("id"))
+            rep = reporter(job["id"], attente, raison)
+            note("reporte", code=e.code, retry_after=attente, run_id=run_id,
+                 run_finish=cloture, file=rep)
+            return
         raise RecetteRefusee(f"{e.code or 'recipe_run_failed'}: {e}") from e
     recu = reponse.get("receipt") if isinstance(reponse, dict) else None
     # 5–6. L'issue, la clôture, la conclusion.

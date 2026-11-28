@@ -54,9 +54,13 @@ def _params_filtre(filter: Optional[dict], limit: int) -> dict:
 
 
 class BackendError(RuntimeError):
-    def __init__(self, message: str, *, status: Optional[int] = None, code: Optional[str] = None):
+    def __init__(self, message: str, *, status: Optional[int] = None, code: Optional[str] = None,
+                 retry_after: Optional[int] = None):
         super().__init__(message)
         self.status, self.code = status, code   # `code` : celui que le serveur NOMME, jamais déduit
+        # Ce que le serveur dit d'attendre avant de réessayer (`details.retry_after_seconds`,
+        # sinon l'en-tête `Retry-After`) ; None = il ne l'a pas dit.
+        self.retry_after = retry_after
 
 
 class Backend:
@@ -125,13 +129,21 @@ class Backend:
         r = self._reseau(chemin, post_with_deadline, json=corps, timeout=timeout,
                          headers=entetes, wall_s=wall_s)
         if r.status_code >= 400:
+            attente = None
             try:
                 code = r.json().get("error")
-                detail = r.json().get("message") or code or r.text
+                detail = r.json().get("message") or r.json().get("detail") or code or r.text
+                attente = (r.json().get("details") or {}).get("retry_after_seconds")
             except Exception:  # noqa: BLE001
                 code, detail = None, r.text
+            if attente is None:
+                attente = (getattr(r, "headers", None) or {}).get("Retry-After")
+            try:
+                attente = int(attente) if attente is not None else None
+            except (TypeError, ValueError):
+                attente = None
             raise BackendError(f"{chemin} → {r.status_code} : {str(detail)[:300]}",
-                               status=r.status_code, code=code)
+                               status=r.status_code, code=code, retry_after=attente)
         return r.json() if r.content else {}
 
     def _patch(self, chemin: str, corps: dict,
@@ -456,6 +468,14 @@ class Backend:
         la lecture suivent `wall_s`, jamais les 60 s des appels de file."""
         return self._post("/api/me/recipes", corps, org=org, token=token,
                           wall_s=wall_s, timeout=(10, wall_s), run=run)
+
+    def defer(self, job_id: int, retry_after: int, reason: str) -> dict:
+        """`op=defer` (oto-backend, 28/11/2026) : rend à la file un travail de RECETTE que
+        le serveur a refusé AVANT de le démarrer — tentative non comptée, run détaché,
+        échéance reculée de `retry_after` (borné 5–600 s par le serveur)."""
+        return self._post("/api/me/runner/jobs",
+                          {"op": "defer", "job_id": job_id,
+                           "retry_after_seconds": int(retry_after), "reason": reason[:300]})
 
     def extend(self, job_id: int, lease_seconds: int = 600) -> None:
         self._post("/api/me/runner/jobs",
