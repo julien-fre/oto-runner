@@ -384,3 +384,38 @@ def test_le_reglage_est_DIT_au_journal_a_cote_de_max_tool_output(monkeypatch):
     assert sequentiel["parallel_tool_calls"] is False
     assert sequentiel["max_tool_output"] == agent_runtime.max_tool_output()
     assert systeme("1")["parallel_tool_calls"] is True
+
+
+# --- OTO_RUNNER_OPENAI_DEPOT : le dépôt d'un serveur auto-hébergé -------------------------
+
+def test_depot_hote_inconnu_sans_variable_reste_vide(monkeypatch):
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_BASE", "http://127.0.0.1:18088/v1")
+    monkeypatch.delenv("OTO_RUNNER_OPENAI_DEPOT", raising=False)
+    assert P.depot() == ""
+
+
+def test_depot_hote_inconnu_nomme_par_la_variable(monkeypatch):
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_BASE", "http://127.0.0.1:18088/v1")
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_DEPOT", "self_hosted")
+    assert P.depot() == "self_hosted"
+
+
+def test_depot_hote_connu_ne_se_renomme_pas(monkeypatch):
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_BASE", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_DEPOT", "self_hosted")
+    with pytest.raises(LlmUnavailable):
+        P.depot()
+
+
+def test_depot_hote_connu_meme_nom_accepte(monkeypatch):
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_BASE", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_DEPOT", "openrouter")
+    assert P.depot() == "openrouter"
+
+
+@pytest.mark.parametrize("vole", ["mistral", "openrouter"])
+def test_depot_de_fournisseur_refuse_sur_un_autre_hote(monkeypatch, vole):
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_BASE", "http://127.0.0.1:18088/v1")
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_DEPOT", vole)
+    with pytest.raises(LlmUnavailable):
+        P.depot()

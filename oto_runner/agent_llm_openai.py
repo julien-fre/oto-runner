@@ -268,9 +268,30 @@ def reglages() -> dict:
 _DEPOTS_PAR_HOTE = {"api.mistral.ai": "mistral", "openrouter.ai": "openrouter"}
 
 
+#: Le dépôt d'un hôte que la table ne connaît pas — un serveur que l'opérateur fait
+#: tourner lui-même (llama.cpp, vLLM : famille `self_hosted` du catalogue). Sans lui, un
+#: tel worker ne nomme AUCUN dépôt et ne réserve que les travaux sans famille.
+_ENV_DEPOT = "OTO_RUNNER_OPENAI_DEPOT"
+
+
 def depot() -> str:
+    """Le dépôt de clé — donc la famille — que ce worker sert.
+
+    ⚠️ `OTO_RUNNER_OPENAI_DEPOT` ne RENOMME jamais un hôte connu, et ne prend jamais le
+    nom d'un dépôt de fournisseur sur un autre hôte : le backend remettrait alors la clé
+    `mistral` ou `openrouter` d'une org à un serveur qui n'est pas ce fournisseur."""
     from urllib.parse import urlparse
-    return _DEPOTS_PAR_HOTE.get(urlparse(base_url()).netloc, "")
+    connu = _DEPOTS_PAR_HOTE.get(urlparse(base_url()).netloc, "")
+    nomme = (os.environ.get(_ENV_DEPOT) or "").strip()
+    if connu:
+        if nomme and nomme != connu:
+            raise LlmUnavailable(f"{_ENV_DEPOT} = {nomme!r} : l'hôte {base_url()} est le "
+                                 f"dépôt `{connu}`, il ne se renomme pas")
+        return connu
+    if nomme in set(_DEPOTS_PAR_HOTE.values()):
+        raise LlmUnavailable(f"{_ENV_DEPOT} = {nomme!r} : c'est le dépôt d'un fournisseur, "
+                             f"servi par son seul hôte — pas par {base_url()}")
+    return nomme
 
 
 # Les dépôts dont le contrat DOCUMENTÉ définit un `cached_tokens` absent comme zéro.
