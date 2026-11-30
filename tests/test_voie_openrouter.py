@@ -142,3 +142,42 @@ def test_sans_cout_rendu_aucun_cout_n_est_invente(monkeypatch):
     assert "usage_cost_usd" not in f.vu[0] and "usage_host" not in f.vu[0]
     for brut in (True, "0.1", None):
         assert "cost_usd" not in P.usage_declare({"prompt_tokens": 1, "cost": brut})
+
+
+# ── La route d'OpenRouter dans une région (oto-backend `orgs.openrouter_region`) ──
+
+def test_la_region_du_travail_choisit_l_url_d_openrouter(monkeypatch):
+    vu, _ = _corps(monkeypatch, region="eu")
+    assert vu["_url"] == "https://eu.openrouter.ai/api/v1/chat/completions"
+    assert vu["provider"] == {"data_collection": "deny", "require_parameters": True}
+    vu, _ = _corps(monkeypatch, region="us")
+    assert vu["_url"] == "https://us.openrouter.ai/api/v1/chat/completions"
+    vu, _ = _corps(monkeypatch)
+    assert vu["_url"] == _OR + "/chat/completions"
+
+
+def test_une_region_inconnue_ou_hors_openrouter_est_refusee_sans_appel(monkeypatch):
+    with pytest.raises(P.LlmUnavailable, match="inconnue"):
+        _corps(monkeypatch, region="cn")
+    with pytest.raises(P.LlmUnavailable, match="OpenRouter"):
+        _corps(monkeypatch, base="https://api.mistral.ai/v1", region="eu")
+
+
+def test_le_travail_porte_sa_region_jusqu_a_la_spec_et_au_reglement():
+    p = {"model": "deepseek/deepseek-v4.1-flash-1017", "model_family": "openrouter",
+         "openrouter_region": "eu", "instruction": "x"}
+    spec = W._spec_du_job({"id": 1, "payload": p, "procedure": "p"})
+    assert spec.openrouter_region == "eu"
+    assert W._spec_du_job({"id": 1, "payload": {**p, "openrouter_region": None},
+                           "procedure": "p"}).openrouter_region is None
+
+    class _File:
+        vu = []
+
+        def meter(self, job_id, tour, charge):
+            self.vu.append(charge)
+            return {"ok": True}
+    f = _File()
+    W._mesureur(f, {"id": 9, "meter_usage": True, "payload": p})(
+        0, {"input_tokens": 1, "output_tokens": 1, "cost_usd": 0.0}, "m")
+    assert f.vu[-1]["usage_region"] == "eu"

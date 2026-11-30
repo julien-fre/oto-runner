@@ -145,6 +145,32 @@ def base_url() -> str:
     return (os.environ.get(_ENV_BASE) or DEFAULT_BASE).rstrip("/")
 
 
+#: Les routes d'OpenRouter DANS UNE RÉGION (offre Business, lu le 30/11/2026 sur
+#: openrouter.ai/docs/guides/features/in-region-routing) : la région se choisit par l'URL
+#: de base, à chaque requête, sur la même clé ; une requête vers un modèle non embarqué
+#: dans la région ÉCHOUE plutôt que d'en sortir. Une table fermée : le travail nomme une
+#: région, jamais une URL — la clé ne part que vers un hôte d'OpenRouter.
+_BASES_PAR_REGION = {"eu": "https://eu.openrouter.ai/api/v1",
+                     "us": "https://us.openrouter.ai/api/v1"}
+
+
+def base_du_tour(region: Optional[str]) -> str:
+    """L'URL de base d'UN tour : celle de la région que porte le travail, à défaut celle
+    de l'hôte. Lève sur une région inconnue, ou sur une région reçue par un worker qui ne
+    parle pas à OpenRouter : un travail mal routé, refusé en le nommant."""
+    if not region:
+        return base_url()
+    if region not in _BASES_PAR_REGION:
+        raise LlmUnavailable(
+            f"ce travail demande la région OpenRouter {region!r}, inconnue de ce worker "
+            f"({', '.join(sorted(_BASES_PAR_REGION))}) : il n'est pas exécuté.")
+    if depot() != _DEPOT_ROUTEUR:
+        raise LlmUnavailable(
+            "ce travail demande une région OpenRouter (`openrouter_region`), et ce worker "
+            "ne parle pas à OpenRouter : il n'est pas exécuté.")
+    return _BASES_PAR_REGION[region]
+
+
 def max_tokens() -> int:
     """`OTO_RUNNER_MAX_TOKENS` — le plafond de COMPLÉTION d'un tour (défaut 8192).
 
@@ -377,7 +403,8 @@ def complete(*, system: str, messages: list, tools: list[dict],
              max_output_tokens: Optional[int] = None,
              on_event: Optional[Callable[[str, dict], None]] = None,
              workspace: Optional[str] = None,
-             providers: Optional[tuple] = None) -> Turn:
+             providers: Optional[tuple] = None,
+             region: Optional[str] = None) -> Turn:
     """UN tour de modèle — synchrone, le worker a le droit d'attendre.
 
     Le `system` passe en premier message (la convention OpenAI) ; `messages` est
@@ -395,6 +422,8 @@ def complete(*, system: str, messages: list, tools: list[dict],
             "worker sert la voie Chat Completions, qui n'en a pas l'usage : il n'est pas "
             "exécuté.")
     routeur = depot() == _DEPOT_ROUTEUR
+    # Calculée AVANT tout appel : une région refusée ne consomme rien.
+    base = base_du_tour(region)
     if providers and not routeur:
         # Des hôtes épinglés n'ont de sens que chez un routeur : les recevoir ailleurs,
         # c'est un travail mal routé — refusé en le nommant, comme le workspace.
@@ -467,7 +496,7 @@ def complete(*, system: str, messages: list, tools: list[dict],
         # la boucle les exécutera comme d'habitude. Aucune garde ici — ce serait
         # cacher que le fournisseur n'a pas respecté ce qu'on lui a demandé.
         corps["parallel_tool_calls"] = False
-    r = _post_borne(base_url() + "/chat/completions", corps,
+    r = _post_borne(base + "/chat/completions", corps,
                     {"Authorization": f"Bearer {api_key or resolve_key()}"},
                     on_event=on_event)
     if r.status_code >= 400:

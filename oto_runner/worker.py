@@ -148,6 +148,10 @@ def _spec_du_job(job: dict) -> AgentSpec:
         # des chaînes non vides seulement, dans l'ordre reçu.
         providers=tuple(str(x).strip() for x in (p.get("providers") or [])
                         if isinstance(x, str) and x.strip()),
+        # La région où OpenRouter route le travail (oto-backend, 30/11/2026). Une valeur
+        # hors `eu`/`us` n'est pas réparée ici : `complete` la refuse en la nommant.
+        openrouter_region=(str(p["openrouter_region"]).strip() or None)
+        if p.get("openrouter_region") else None,
         label=f"job:{job.get('id')}")
 
 
@@ -277,6 +281,9 @@ def _mesureur(file, job: dict):
         if usage.get("host"):
             # L'hôte qui a servi le tour (OpenRouter) : le journal dit où il est parti.
             charge["usage_host"] = usage["host"]
+        if (job.get("payload") or {}).get("openrouter_region") in ("eu", "us"):
+            # La région où OpenRouter a routé le tour : le journal au coût la porte.
+            charge["usage_region"] = job["payload"]["openrouter_region"]
         if usage.get("cost_usd") is not None:
             # Le coût que le fournisseur a rendu (OpenRouter) : le backend le journalise
             # tel quel pour un modèle facturé au coût, et refuse le tour sans lui.
