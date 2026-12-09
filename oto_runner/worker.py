@@ -32,6 +32,7 @@ from .agent_runtime import AgentSpec
 from .backend import Backend, BackendError
 from .conclusion import RunEnCours
 from .fil import assainir_pour_transport as _assainir_pour_transport
+from .llm_types import LlmUnavailable
 from .mcp import McpSession
 
 logger = logging.getLogger("oto_runner")
@@ -305,6 +306,35 @@ def _orgs_servies() -> Optional[list]:
         raise SystemExit(f"{_ENV_ORGS} = {brut!r} : aucune org — retire la variable pour "
                          "les servir toutes")
     return orgs
+
+
+def _depot_au_demarrage(provider) -> str:
+    """Le dépôt que ce worker nommera au claim, lu et VÉRIFIÉ au boot.
+
+    Un réglage du dépôt refusé par le provider (`LlmUnavailable`) arrête le worker avec
+    sa phrase, comme les autres erreurs de configuration, plutôt qu'une trace et un
+    redémarrage en boucle. Une famille SANS dépôt de clé (un serveur auto-hébergé,
+    `DEPOTS_SANS_CLE` du provider) :
+    - ne se combine pas avec `OTO_RUNNER_ORG_KEYS_ONLY=1` : aucune clé d'org ne lui sera
+      jamais servie, chaque travail tomberait en `SansCleDeposee` ;
+    - sans `OTO_RUNNER_ORGS`, sert toutes les orgs que le backend lui donne : le journal de
+      démarrage le dit. La garde de qui y a droit vit côté backend."""
+    try:
+        depot = getattr(provider, "depot", lambda: "")()
+    except LlmUnavailable as e:
+        raise SystemExit(f"réglage du dépôt refusé : {e}")
+    if depot in getattr(provider, "DEPOTS_SANS_CLE", frozenset()):
+        if _cles_clients_seules():
+            raise SystemExit(
+                f"{_ENV_CLES_CLIENTS}=1 avec la famille `{depot}` : elle n'a aucun dépôt de "
+                "clé, aucune clé d'organisation ne sera jamais servie à ce worker et chaque "
+                f"travail échouerait. Retire {_ENV_CLES_CLIENTS} : ce worker tourne sur la "
+                "clé de son serveur (OTO_RUNNER_OPENAI_API_KEY).")
+        if _orgs_servies() is None:
+            logger.warning("famille `%s` sans %s : ce worker sert TOUTES les orgs que le "
+                           "backend lui donne. Pose %s pour le borner.",
+                           depot, _ENV_ORGS, _ENV_ORGS)
+    return depot
 
 
 def _verifier_cle_au_demarrage(provider, depot: str) -> None:
@@ -1024,7 +1054,7 @@ def main() -> None:
     # réservation, par la clé que l'org du travail a déposée. Vide = aucun dépôt
     # ne correspond à l'hôte configuré, et la plateforme paie — ce qui se dit au
     # journal plutôt que de se déduire d'une facture.
-    depot = getattr(provider, "depot", lambda: "")()
+    depot = _depot_au_demarrage(provider)
     # Échoue FORT au boot si le worker ne peut payer aucun tour, pas au 1er job.
     _verifier_cle_au_demarrage(provider, depot)
     cles_seules = _cles_clients_seules()

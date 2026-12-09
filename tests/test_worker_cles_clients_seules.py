@@ -176,3 +176,58 @@ def test_servies_et_mesurees_sans_cle_servie_le_refus_nomme_les_deux_issues(
     with pytest.raises(W.SansCleDeposee) as e:
         W._traiter(object(), _job(), _Provider())
     assert "déposer sa clé" in str(e.value) and "clé partagée" in str(e.value)
+
+
+# ── 5. une famille SANS dépôt de clé (serveur auto-hébergé) ────────────────────
+
+def _worker_auto_heberge(monkeypatch, depot="self_hosted"):
+    from oto_runner import agent_llm_openai
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_BASE", "http://127.0.0.1:18088/v1")
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_DEPOT", depot)
+    return agent_llm_openai
+
+
+def test_un_depot_refuse_arrete_le_worker_au_boot_avec_sa_phrase(monkeypatch):
+    """Une erreur de configuration sort en `SystemExit` et sa phrase, comme
+    `OTO_RUNNER_ORGS` : pas une trace et un redémarrage en boucle."""
+    p = _worker_auto_heberge(monkeypatch, depot="anthropic")
+    with pytest.raises(SystemExit) as e:
+        W._depot_au_demarrage(p)
+    assert "OTO_RUNNER_OPENAI_DEPOT" in str(e.value)
+
+
+def test_une_famille_sans_depot_refuse_le_mode_cles_clients(monkeypatch):
+    """Aucune clé d'org ne serait jamais servie : chaque travail tomberait en
+    `SansCleDeposee`."""
+    p = _worker_auto_heberge(monkeypatch)
+    monkeypatch.setenv("OTO_RUNNER_ORG_KEYS_ONLY", "1")
+    with pytest.raises(SystemExit) as e:
+        W._depot_au_demarrage(p)
+    assert "OTO_RUNNER_ORG_KEYS_ONLY" in str(e.value)
+
+
+def test_une_famille_sans_depot_sans_orgs_le_dit_au_journal(monkeypatch, caplog):
+    p = _worker_auto_heberge(monkeypatch)
+    monkeypatch.delenv("OTO_RUNNER_ORG_KEYS_ONLY", raising=False)
+    monkeypatch.delenv("OTO_RUNNER_ORGS", raising=False)
+    with caplog.at_level("WARNING", logger="oto_runner"):
+        assert W._depot_au_demarrage(p) == "self_hosted"
+    assert "TOUTES les orgs" in caplog.text
+
+
+def test_une_famille_sans_depot_bornee_aux_orgs_demarre_sans_avertir(monkeypatch, caplog):
+    p = _worker_auto_heberge(monkeypatch)
+    monkeypatch.delenv("OTO_RUNNER_ORG_KEYS_ONLY", raising=False)
+    monkeypatch.setenv("OTO_RUNNER_ORGS", "4242")
+    with caplog.at_level("WARNING", logger="oto_runner"):
+        assert W._depot_au_demarrage(p) == "self_hosted"
+    assert "TOUTES les orgs" not in caplog.text
+
+
+def test_un_provider_a_depot_de_cle_n_est_pas_concerne(monkeypatch, caplog):
+    """Un worker Anthropic en mode clés clients, sans `OTO_RUNNER_ORGS` : rien ne change."""
+    monkeypatch.setenv("OTO_RUNNER_ORG_KEYS_ONLY", "1")
+    monkeypatch.delenv("OTO_RUNNER_ORGS", raising=False)
+    with caplog.at_level("WARNING", logger="oto_runner"):
+        assert W._depot_au_demarrage(_Provider()) == "anthropic"
+    assert caplog.text == ""

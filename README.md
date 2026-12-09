@@ -327,6 +327,39 @@ de préfixe — chacun garde le sien, aucun n'invalide l'autre, mais le premier
 tour de chacun se paie plein tarif. Le pool reste homogène par FAMILLE ; c'est
 la variation À L'INTÉRIEUR d'une famille qui segmente le cache.
 
+### Un serveur auto-hébergé : `OTO_RUNNER_OPENAI_DEPOT`
+
+Un worker OpenAI (`OTO_RUNNER_PROVIDER=openai`) qui parle à un serveur Chat Completions
+que l'opérateur fait tourner lui-même (llama.cpp, vLLM) ne nomme aucune famille : son
+hôte n'est dans aucune table, il ne réserve que les travaux sans famille. Pour servir un
+modèle catalogué sur ce serveur, un worker dédié :
+
+- `OTO_RUNNER_OPENAI_BASE` = l'adresse du serveur, **obligatoire** dès que la variable
+  suivante est posée (sans elle, le worker parlerait au fournisseur par défaut, payant,
+  sans rien mesurer) ;
+- `OTO_RUNNER_OPENAI_API_KEY` = la clé de ce serveur ;
+- `OTO_RUNNER_OPENAI_DEPOT=self_hosted` ;
+- `OTO_RUNNER_ORGS` pour le limiter aux orgs que ce serveur sert.
+
+⚠️ **Liste blanche.** La variable ne nomme que `self_hosted`, une famille sans dépôt de
+clé côté serveur. Tout autre nom (`anthropic`, `mistral`, `openrouter`,
+`claude_subscription`, une faute de frappe) arrête le worker au démarrage, avec la
+phrase : le serveur remettrait avec chaque travail la clé que l'org a déposée chez ce
+fournisseur, et elle partirait vers le serveur auto-hébergé. Sur un hôte connu
+(`api.mistral.ai`, `openrouter.ai`), la variable ne peut que répéter le dépôt de l'hôte.
+
+⚠️ **Avec quoi elle ne va pas.** `OTO_RUNNER_ORG_KEYS_ONLY=1` est refusé au démarrage :
+aucune clé d'org ne sera jamais servie pour cette famille, chaque travail échouerait.
+Sans `OTO_RUNNER_ORGS`, le worker sert toutes les orgs que le serveur lui donne : le
+journal de démarrage le dit. Qui a droit à la famille se décide côté serveur.
+
+⚠️ **Le serveur sert le modèle sous l'id du catalogue.** Le worker envoie le `model`
+du travail tel quel ; vLLM refuse un id qu'il ne sert pas sous ce nom (alias à poser
+au lancement du serveur).
+
+⚠️ **`http://` seulement en boucle locale ou sur un réseau privé.** Les tours portent
+les données des orgs : vers toute autre adresse, `https://`.
+
 ## Clé partagée, sans clé d'env
 
 Une organisation qui n'a pas déposé sa clé de modèle peut avoir accès à une clé
