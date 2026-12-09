@@ -223,7 +223,8 @@ class Backend:
               org_key_only: bool = False,
               org_ids: Optional[list] = None,
               engine: str = "", meters_usage: bool = False,
-              forfait_sonde: bool = False) -> Optional[dict]:
+              forfait_sonde: bool = False,
+              routes_by_region: bool = False) -> Optional[dict]:
         """Réserve un travail — et NOMME le dépôt de clé qu'on sait consommer.
 
         Le backend y répond par `model_key` quand l'org du travail a déposé cette
@@ -276,6 +277,12 @@ class Backend:
         # de revérification.
         if forfait_sonde:
             corps["forfait_sonde"] = True
+        # ⚠️ `routes_by_region` (09/12/2026) n'est envoyé QUE par un worker OpenRouter
+        # `OTO_RUNNER_ROUTE_PAR_REGION=1`, même leçon. C'est la promesse d'appeler la route
+        # de la région que nomme le travail (`openrouter_region`) ; seul un tel worker
+        # reçoit les travaux qu'une org route en `eu`/`us` — tout autre les rend à la file.
+        if routes_by_region:
+            corps["routes_by_region"] = True
         return self._post("/api/me/runner/jobs", corps).get("job")
 
     def enqueue(self, kind: str, payload: dict,

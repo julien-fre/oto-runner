@@ -181,3 +181,27 @@ def test_le_travail_porte_sa_region_jusqu_a_la_spec_et_au_reglement():
     W._mesureur(f, {"id": 9, "meter_usage": True, "payload": p})(
         0, {"input_tokens": 1, "output_tokens": 1, "cost_usd": 0.0}, "m")
     assert f.vu[-1]["usage_region"] == "eu"
+
+
+@pytest.mark.parametrize("depot, env, attendu", [
+    ("openrouter", "1", True),
+    # Sans l'opt-in : un backend plus ancien refuserait le champ (`unknown_fields`).
+    ("openrouter", "", False),
+    # Un worker qui ne parle pas à OpenRouter ne promet jamais la route de région.
+    ("anthropic", "1", False),
+    ("", "1", False),
+])
+def test_seul_un_worker_openrouter_promet_la_route_de_region(monkeypatch, depot, env,
+                                                            attendu):
+    monkeypatch.setenv("OTO_RUNNER_ROUTE_PAR_REGION", env)
+    assert W._route_par_region(depot) is attendu
+
+
+def test_la_promesse_part_au_claim_seulement_si_elle_est_faite(monkeypatch):
+    from oto_runner.backend import Backend
+    vus = []
+    b = Backend.__new__(Backend)
+    monkeypatch.setattr(Backend, "_post", lambda self, chemin, corps: vus.append(corps) or {})
+    b.claim(depot="openrouter")
+    b.claim(depot="openrouter", routes_by_region=True)
+    assert "routes_by_region" not in vus[0] and vus[1]["routes_by_region"] is True
