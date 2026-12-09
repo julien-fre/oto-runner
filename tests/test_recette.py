@@ -122,6 +122,22 @@ def test_un_recu_en_echec_conclut_le_travail_en_echec(mcps):
     assert fin["outcome"] == "failed"
 
 
+def test_une_reponse_sans_recu_n_est_jamais_un_succes(mcps):
+    """Sans reçu, rien ne dit ce que la recette a fait : le travail ne conclut pas
+    `done`, il lève en nommant le manque (le chemin d'échec commun le conclut)."""
+    b = _FauxBackend({"rows": []})
+    with pytest.raises(recette.RecetteRefusee, match="recipe_receipt_missing"):
+        W._traiter(b, _job(), recette)
+    assert "complete" not in b.noms()
+
+
+def test_le_bail_depasse_l_echeance_de_l_appel():
+    """L'appel est synchrone : le bail doit survivre à l'échéance murale, sinon un autre
+    worker re-réserve le travail avant sa conclusion."""
+    assert recette.BAIL_S > recette.ECHEANCE_S
+    assert recette.BAIL_S <= 3600, "le serveur borne un bail à 3600 s"
+
+
 def test_un_refus_de_la_route_echoue_en_nommant_son_code(mcps):
     b = _FauxBackend(refus=BackendError("/api/me/recipes → 409 : pas publiée",
                                         status=409, code="recipe_not_published"))

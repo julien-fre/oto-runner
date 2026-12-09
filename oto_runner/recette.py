@@ -37,10 +37,13 @@ from .backend import BackendError
 DEPOT = "recette"
 #: L'environnement qui met le worker en mode recettes.
 ENV_DEPOT = "OTO_RUNNER_DEPOT"
-#: Le bail pendant une recette, et l'échéance murale de son appel : une recette-code
-#: est bornée à 600 s côté serveur (`code.MAX_SECONDES`), plus la grâce du pont.
-BAIL_S = 900
+#: L'échéance murale de l'appel d'une recette : une recette-code est bornée à 600 s
+#: côté serveur (`code.MAX_SECONDES`), plus la grâce du pont. Le bail la DÉPASSE d'une
+#: marge : l'appel est synchrone, rien ne prolonge le bail pendant qu'il tourne, et un
+#: bail échu à la seconde où l'appel rend laisserait un autre worker re-réserver le
+#: travail (et l'échouer en `recipe_job_not_replayed`) avant sa conclusion.
 ECHEANCE_S = 900
+BAIL_S = ECHEANCE_S + 120
 #: Les arrêts qui ne sont PAS une borne : la recette est allée au bout.
 _FINS_NATURELLES = (None, "", "end", "end_of_results", "done")
 
@@ -180,6 +183,10 @@ def traiter(backend, job: dict, file, note, tenu, mcp_factory) -> None:
             return
         raise RecetteRefusee(f"{e.code or 'recipe_run_failed'}: {e}") from e
     recu = reponse.get("receipt") if isinstance(reponse, dict) else None
+    if not isinstance(recu, dict):
+        # Sans reçu, rien ne dit ce que la recette a fait : jamais un `done` par défaut.
+        raise RecetteRefusee(f"recipe_receipt_missing: réponse sans reçu "
+                             f"{str(reponse)[:200]}")
     # 5–6. L'issue, la clôture, la conclusion.
     issue = issue_du_recu(recu)
     ligne = ligne_de_comptes(recu, issue)
