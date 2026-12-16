@@ -23,8 +23,9 @@ jamais un événement : le bail du job expire, un pair re-claime, **recharge le 
 
 **Deux choses : l'adresse du backend et un secret de machine.** Rien d'autre —
 ni compte, ni organisation, ni appartenance. Le secret (`otow_…`) se déclare côté
-backend par `oto_admin_runner_worker op=create` (il est montré une fois, le
-backend n'en garde que le haché) et se révoque de même. Tout ce que le worker
+backend par `POST /api/admin/runner/workers` avec `{"op":"create","label":"…"}` (route
+REST seule, session de super admin ; il est montré une fois, le backend n'en
+garde que le haché) et se révoque de même (`{"op":"revoke","worker_sub":"…"}`). Tout ce que le worker
 fait ensuite lui est **commandé par le backend avec chaque travail** :
 l'organisation, le jeton **délégué** émis au nom de qui a déclaré la campagne
 (borné au bail), la clé de modèle de l'organisation, la procédure, la
