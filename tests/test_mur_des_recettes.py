@@ -114,3 +114,35 @@ def test_un_echec_de_prolongation_n_empeche_pas_l_appel(monkeypatch):
     s.prolonger = _echoue
     _, is_error, _ = s.call("oto_recipe", {"op": "run", "slug": "x"})
     assert not is_error and len(_appels(vus)) == 1
+
+
+def test_un_recipe_timeout_n_est_pas_rejoue(monkeypatch):
+    """Le refus net du backend : la recette a tourné jusqu'à sa borne. La rejouer
+    (comme un timeout transitoire) la referait en entier."""
+    from oto_runner import agent_runtime
+    from oto_runner.agent_runtime import AgentSpec
+
+    monkeypatch.setattr(agent_runtime.time, "sleep", lambda s: None)
+    appels: list[str] = []
+
+    class _T:
+        def call(self, name, arguments):
+            appels.append(name)
+            return ("recipe_timeout: The code recipe did not return its receipt within "
+                    "640 s", True, ())
+
+    spec = AgentSpec(system="s", tools=frozenset({"oto_recipe"}))
+    _, erreur, panne, _ = agent_runtime.execute_tool(
+        spec, _T(), agent_runtime.ToolCall(id="t0", name="oto_recipe", arguments={}))
+    assert erreur and not panne and appels == ["oto_recipe"]
+
+
+def test_la_reouverture_de_session_garde_le_mur_ordinaire(monkeypatch):
+    perdue = {"error": {"code": -32600, "message": "Session not found"}}
+    s, vus = _session(monkeypatch, [perdue, _OK])
+    vus.clear()
+    _, is_error, _ = s.call("oto_recipe", {"op": "run", "slug": "x"})
+    assert not is_error
+    assert [(m, mur) for m, mur, _ in vus if m != "tools/list"] == [
+        ("tools/call", 690), ("initialize", 300), ("notifications/initialized", 300),
+        ("tools/call", 690)]

@@ -544,7 +544,13 @@ class McpSession:
             # après 3 initialize muets, et le job échoue — c'est voulu. Laisser
             # l'erreur revenir au modèle ferait conclure « done » sans écriture.
             logger.warning("session MCP perdue sur %s : réouverture", name)
-            self._ouvrir()
+            # L'initialize garde le mur ordinaire, même pendant un appel de recette.
+            mur, lire_s = self._mur_s, self._lire_s
+            self._mur_s, self._lire_s = MUR_APPEL_S, _TIMEOUT[1]
+            try:
+                self._ouvrir()
+            finally:
+                self._mur_s, self._lire_s = mur, lire_s
             logger.info("session MCP rouverte après « Session not found » — "
                         "%s rejoué", name)
             self._n += 1

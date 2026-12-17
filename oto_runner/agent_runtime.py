@@ -366,7 +366,9 @@ def execute_tool(spec: AgentSpec, transport: ToolTransport,
                 "un objet JSON valide.", True, False, ())
     try:
         text, is_error, images = transport.call(call.name, call.arguments or {})
-        if is_error and _est_transitoire(text):
+        if is_error and _est_transitoire(text) and "recipe_timeout" not in text:
+            # ⚠️ Pas un `recipe_timeout` : la recette a tourné jusqu'à sa borne, la
+            # rejouer la referait en entier (le modèle lit le refus et décide).
             time.sleep(2)
             text, is_error, images = transport.call(call.name, call.arguments or {})
     except Exception as e:  # noqa: BLE001 — l'erreur de la cible EST un résultat
