@@ -17,7 +17,9 @@ Le travail ne lance AUCUNE boucle agentique. Il :
    tourne côté serveur, sous l'identité de qui a posé le déclencheur, et ses appels
    se rangent sous ce run ;
 5. lit le reçu : rien d'arrêté = `done`, un arrêt (borne, page max, reprise
-   possible) = `partial` ; un refus HTTP = `failed`, son code nommé ;
+   possible) = `partial` ; un refus HTTP = `failed`, son code nommé — sauf un refus
+   AVANT le départ (bac à sable plein ou injoignable, route lourde au plafond) : le
+   travail est alors REPORTÉ (`op=defer`), jamais conclu ;
 6. clôt le run (`run_finish`, une ligne de comptes) et conclut le travail
    (`complete`, `result = {recipe_receipt, outcome}`).
 
@@ -70,6 +72,25 @@ REFUS_AVANT_DEMARRAGE = frozenset({(429, "sandbox_busy"), (429, "rate_limited"),
                                    (503, "route_busy")})
 #: L'attente quand le refus ne dit pas combien (le serveur la borne à 5–600 s).
 ATTENTE_PAR_DEFAUT_S = 30
+#: Le bac à sable DISTANT injoignable (503 `sandbox_unavailable` : la box de recettes
+#: coupée, un certificat refusé, une autre version au-delà de la tolérance). La route ne
+#: le rend qu'AVANT le départ du processus (`functions/pont.py` : l'ouverture ; après le
+#: départ, une panne d'outil reste dans le reçu, une mort du processus est un 502) — rien
+#: n'a tourné, reporter est sûr. Le refus ne dit pas combien attendre : recul exponentiel
+#: sur les reports déjà faits (`payload._reports`), borné ; le serveur borne leur nombre
+#: (au-delà, `recipe_never_started`).
+INDISPONIBLE = (503, "sandbox_unavailable")
+ATTENTE_INDISPONIBLE_MAX_S = 300
+
+
+def attente_indisponible(reports) -> int:
+    """30 s, 60 s, 120 s… puis `ATTENTE_INDISPONIBLE_MAX_S` : le recul d'un report sur
+    un bac à sable distant injoignable, selon les reports déjà faits."""
+    try:
+        n = max(0, int(reports or 0))
+    except (TypeError, ValueError):
+        n = 0
+    return min(ATTENTE_INDISPONIBLE_MAX_S, ATTENTE_PAR_DEFAUT_S * 2 ** min(n, 10))
 
 
 class RecetteNonRejouee(RuntimeError):
@@ -169,11 +190,20 @@ def traiter(backend, job: dict, file, note, tenu, mcp_factory) -> None:
         reponse = backend.run_recipe(corps, token=jeton, org=org, run=run_id,
                                      wall_s=ECHEANCE_S)
     except BackendError as e:
-        # Refusé AVANT de démarrer (bac à sable plein, route lourde au plafond) : rien n'a
-        # tourné, le travail retourne à la file au lieu de mourir sur son unique tentative.
+        # Refusé AVANT de démarrer (bac à sable plein ou injoignable, route lourde au
+        # plafond) : rien n'a tourné, le travail retourne à la file au lieu de mourir sur
+        # son unique tentative.
+        # Le bac à sable distant injoignable : refusé avant le départ lui aussi, reporté
+        # avec un recul qui grandit à chaque report (`attente_indisponible`).
         reporter = getattr(file, "defer", None)
-        if (e.status, e.code) in REFUS_AVANT_DEMARRAGE and reporter is not None:
-            attente = e.retry_after if e.retry_after is not None else ATTENTE_PAR_DEFAUT_S
+        refus = (e.status, e.code)
+        if (refus in REFUS_AVANT_DEMARRAGE or refus == INDISPONIBLE) and reporter is not None:
+            if e.retry_after is not None:
+                attente = e.retry_after
+            elif refus == INDISPONIBLE:
+                attente = attente_indisponible(p.get("_reports"))
+            else:
+                attente = ATTENTE_PAR_DEFAUT_S
             raison = f"{e.code}: {e}"
             cloture = conclusion.clore(tenu, "blocked", note=f"deferred: {raison}"[
                 :conclusion._NOTE_MAX], job_id=job.get("id"))

@@ -289,6 +289,64 @@ def test_un_autre_refus_reste_un_echec(mcps):
     assert "defer" not in b.noms()
 
 
+def test_un_bac_a_sable_injoignable_reporte_le_travail(mcps):
+    """503 `sandbox_unavailable` : la box de recettes coupée, refusée AVANT le départ —
+    rien n'a tourné. Reporté (jamais un échec sur l'unique tentative), run clos
+    `blocked`, attente par défaut au premier report."""
+    b = _FauxBackendAvecReport(refus=BackendError("/api/me/recipes → 503 : injoignable",
+                                                  status=503, code="sandbox_unavailable"))
+    W._traiter(b, _job(), recette)
+    assert b.noms() == ["extend", "bind_run", "run_recipe", "defer"]
+    _, job_id, attente, raison = b.gestes[-1]
+    assert job_id == 11 and attente == recette.ATTENTE_PAR_DEFAUT_S
+    assert raison.startswith("sandbox_unavailable")
+    assert "complete" not in b.noms()
+    fin = [a for a in mcps[0].appels if a[0] == "run_finish"][0][1]
+    assert fin["outcome"] == "blocked" and fin["note"].startswith("deferred: sandbox_unavailable")
+
+
+@pytest.mark.parametrize("reports,attente", [(None, 30), (0, 30), (1, 60), (2, 120),
+                                             (3, 240), (4, 300), (29, 300), ("x", 30)])
+def test_le_recul_grandit_avec_les_reports(mcps, reports, attente):
+    job = _job()
+    if reports is not None:
+        job["payload"]["_reports"] = reports
+    b = _FauxBackendAvecReport(refus=BackendError("x", status=503, code="sandbox_unavailable"))
+    W._traiter(b, job, recette)
+    assert b.gestes[-1][0] == "defer" and b.gestes[-1][2] == attente
+
+
+def test_un_retry_after_du_serveur_prime_sur_le_recul(mcps):
+    job = _job()
+    job["payload"]["_reports"] = 5
+    b = _FauxBackendAvecReport(refus=BackendError("x", status=503, code="sandbox_unavailable",
+                                                  retry_after=12))
+    W._traiter(b, job, recette)
+    assert b.gestes[-1][2] == 12
+
+
+@pytest.mark.parametrize("statut,code", [(503, None), (502, "sandbox_failed"),
+                                         (504, "recipe_timeout"), (None, None),
+                                         (400, "sandbox_unavailable"),
+                                         (503, "sandbox_unavailable_x")])
+def test_ce_qui_a_pu_demarrer_n_est_jamais_reporte(mcps, statut, code):
+    """Un 503 sans code nommé (un proxy), un 502 (le processus est mort), un 504 (le
+    serveur a cessé d'attendre), une panne de transport, un code d'outil dans un 400 :
+    la recette a pu tourner — échec nommé, jamais un report."""
+    b = _FauxBackendAvecReport(refus=BackendError("x", status=statut, code=code))
+    with pytest.raises(recette.RecetteRefusee):
+        W._traiter(b, _job(), recette)
+    assert "defer" not in b.noms()
+
+
+def test_un_travail_reporte_puis_re_reserve_avec_un_run_n_est_pas_rejoue(mcps):
+    """La garde « jamais rejouée » tient toujours : un run lié = refus, sans appel."""
+    b = _FauxBackendAvecReport(refus=BackendError("x", status=503, code="sandbox_unavailable"))
+    with pytest.raises(recette.RecetteNonRejouee):
+        W._traiter(b, _job(run_id="run-1"), recette)
+    assert "run_recipe" not in b.noms() and "defer" not in b.noms()
+
+
 def test_sans_verbe_de_report_le_refus_reste_un_echec(mcps):
     """Une file qui ne sait pas reporter (mode direct) : l'échec nommé, comme avant."""
     b = _FauxBackend(refus=BackendError("plein", status=429, code="sandbox_busy"))
