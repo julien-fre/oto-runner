@@ -756,6 +756,9 @@ def _traiter(backend: Backend, job: dict, provider,
     # La borne des descriptions d'outils : celle que le passage déclare, sinon les défauts.
     mcp = McpSession(project=projet, org=p.get("org_id"), token=jeton,
                      descriptions=p.get("descriptions_outils"))
+    # Un appel de recette peut durer plus que le bail : la session le PROLONGE avant
+    # (cf. `mcp.mur_d_appel`) ; un échec y est toléré comme au heartbeat.
+    mcp.prolonger = lambda secondes: file.extend(job["id"], secondes)
     tenu.mcp = mcp
     # Ce que l'instruction NOMME sans que l'allowlist l'autorise — confronté au
     # catalogue RÉEL de la session (cf. `journal.ecart_instruction`) : l'événement

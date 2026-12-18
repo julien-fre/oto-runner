@@ -27,7 +27,7 @@ import logging
 import os
 import re
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 import requests  # noqa: F401 — la forme des kwargs
 
@@ -39,6 +39,21 @@ from .descriptions import borne as _borne, reglage as _reglage_descriptions
 logger = logging.getLogger("oto_runner")
 
 _TIMEOUT = (10, 180)
+#: Le mur d'un appel ordinaire (et de l'initialize, du tools/list).
+MUR_APPEL_S = 300
+#: Les outils qui exécutent une RECETTE, sous leurs deux préfixes servis.
+OUTILS_RECETTE = frozenset({"oto_recipe", "tulina_recipe"})
+#: Le plafond de durée d'une recette-code côté backend (`recipes/code.MAX_SECONDES`).
+RECETTE_MAX_S = 600
+#: Au-dessus du `max_seconds` de la recette : la borne de dernier recours du backend
+#: (`_borne_s` : + 5 s de grâce du pont + 15 s de marge + l'attente d'une place, 0 par
+#: défaut, + l'ouverture sur la ferme, ~30 s) ARRIVE AVANT ce mur, et le modèle lit son
+#: `recipe_timeout` net plutôt qu'une coupure du transport.
+MARGE_RECETTE_S = 90
+#: Le bail est porté à « mur + ceci » avant un appel long : le heartbeat ne bat qu'aux
+#: écritures du fil, et un appel plus long que le bail (600 s) laisserait un pair
+#: re-réserver le travail pendant que la recette tourne encore.
+MARGE_BAIL_S = 120
 #: La fermeture d'une session est une politesse envers le serveur, jamais une étape du
 #: travail : quelques secondes au plus, puis on passe (cf. `McpSession.fermer`).
 _TIMEOUT_FERMETURE = (3, 5)
@@ -179,6 +194,24 @@ def attente_bac_max() -> int:
     return int(brut)
 
 
+def mur_d_appel(name: str, arguments: dict) -> int:
+    """Le mur horloge d'un appel d'outil. Une recette tourne jusqu'à son `max_seconds`
+    (600 s au plus) côté backend : coupée à 300 s par le transport, elle perdait ses
+    écritures en cours (Pipecorn, run c68f52fa, 17/12/2026 : des lots `data_write` de
+    200 lignes). Un appel de recette reçoit donc la durée DÉCLARÉE par une recette en
+    ligne (`recipe.limits.max_seconds`), sinon le plafond — un `run` par `slug` ne porte
+    pas son corps, et le backend borne de toute façon chaque recette à SA durée — plus
+    `MARGE_RECETTE_S`. Jamais moins que l'ordinaire. Les autres outils gardent 300 s."""
+    if name not in OUTILS_RECETTE:
+        return MUR_APPEL_S
+    recette = (arguments or {}).get("recipe")
+    limites = recette.get("limits") if isinstance(recette, dict) else None
+    declare = limites.get("max_seconds") if isinstance(limites, dict) else None
+    if not isinstance(declare, int) or isinstance(declare, bool) or declare <= 0:
+        declare = RECETTE_MAX_S
+    return max(MUR_APPEL_S, min(declare, RECETTE_MAX_S) + MARGE_RECETTE_S)
+
+
 def _bac_occupe(d) -> Optional[int]:
     """Le délai à attendre si `d` est un refus `sandbox_busy` du backend, sinon None.
     Lu sur l'erreur MCP (`error.data = {code, retry_after_seconds}`) ou, à défaut, sur
@@ -228,6 +261,13 @@ class McpSession:
         self._props: Optional[dict] = None   # tool → propriétés d'entrée déclarées
         self._outils: Optional[list] = None  # le tools/list de la session, lu UNE fois
         self._lectures: Optional[frozenset] = None  # les outils DÉCLARÉS en lecture seule
+        # Le mur et le read timeout du POST en cours : `MUR_APPEL_S` sauf pendant un
+        # appel de recette (cf. `mur_d_appel`).
+        self._mur_s = MUR_APPEL_S
+        self._lire_s = _TIMEOUT[1]
+        #: `prolonger(secondes)` : porte le bail du travail à au moins `secondes`, posé
+        #: par le worker. None (relais, tests) = pas de bail à tenir.
+        self.prolonger: Optional[Callable[[int], None]] = None
         self._ouvrir()
 
     def _post(self, corps: dict, avec_entetes: bool = False):
@@ -245,7 +285,7 @@ class McpSession:
             # portent déjà leur org en `_org`, c'est elle qui fait foi ensuite.
             entetes["X-Oto-Org"] = str(self.org)
         r = post_with_deadline(self.url, json=corps, headers=entetes,
-                               timeout=_TIMEOUT, wall_s=300)
+                               timeout=(_TIMEOUT[0], self._lire_s), wall_s=self._mur_s)
         brut = _utf8(r)
         charge = "".join(l[5:].strip() for l in brut.splitlines()
                          if l.startswith("data:")) or brut
@@ -473,23 +513,15 @@ class McpSession:
         self._n += 1
         corps = {"jsonrpc": "2.0", "id": self._n, "method": "tools/call",
                  "params": {"name": name, "arguments": args}}
-        d = self._post(corps)
-        if _session_perdue(d):
-            # UNE réouverture par appel, jamais une boucle : `_ouvrir` lève
-            # après 3 initialize muets, et le job échoue — c'est voulu. Laisser
-            # l'erreur revenir au modèle ferait conclure « done » sans écriture.
-            logger.warning("session MCP perdue sur %s : réouverture", name)
-            self._ouvrir()
-            logger.info("session MCP rouverte après « Session not found » — "
-                        "%s rejoué", name)
-            self._n += 1
-            d = self._post(dict(corps, id=self._n))
-            if _session_perdue(d):
-                raise RuntimeError(
-                    f"session MCP rouverte mais {name} reste refusé "
-                    f"({str((d or {}).get('error') or d)[:200]}) — le job échoue "
-                    "pour être rejoué")
-        d = self._attendre_le_bac(name, corps, d)
+        mur = mur_d_appel(name, args)
+        if mur == MUR_APPEL_S:
+            d = self._appeler(name, corps)
+        else:
+            self._mur_s, self._lire_s = mur, mur
+            try:
+                d = self._appeler(name, corps)
+            finally:
+                self._mur_s, self._lire_s = MUR_APPEL_S, _TIMEOUT[1]
         res = (d or {}).get("result") or {}
         texte, images = lire(res.get("content"))
         if res.get("isError"):
@@ -502,6 +534,45 @@ class McpSession:
         if err:
             return serialize(err), True, ()
         return serialize(d), False, ()
+
+    def _appeler(self, name: str, corps: dict):
+        """Le POST d'un `tools/call`, avec sa réouverture de session et son attente du bac
+        à sable."""
+        d = self._poster_outil(corps)
+        if _session_perdue(d):
+            # UNE réouverture par appel, jamais une boucle : `_ouvrir` lève
+            # après 3 initialize muets, et le job échoue — c'est voulu. Laisser
+            # l'erreur revenir au modèle ferait conclure « done » sans écriture.
+            logger.warning("session MCP perdue sur %s : réouverture", name)
+            # L'initialize garde le mur ordinaire, même pendant un appel de recette.
+            mur, lire_s = self._mur_s, self._lire_s
+            self._mur_s, self._lire_s = MUR_APPEL_S, _TIMEOUT[1]
+            try:
+                self._ouvrir()
+            finally:
+                self._mur_s, self._lire_s = mur, lire_s
+            logger.info("session MCP rouverte après « Session not found » — "
+                        "%s rejoué", name)
+            self._n += 1
+            d = self._poster_outil(dict(corps, id=self._n))
+            if _session_perdue(d):
+                raise RuntimeError(
+                    f"session MCP rouverte mais {name} reste refusé "
+                    f"({str((d or {}).get('error') or d)[:200]}) — le job échoue "
+                    "pour être rejoué")
+        return self._attendre_le_bac(name, corps, d)
+
+    def _poster_outil(self, corps: dict):
+        """Un POST d'appel d'outil. Plus long que l'ordinaire (une recette), il porte
+        D'ABORD le bail du travail au-delà de son mur : le heartbeat ne bat qu'entre les
+        tours. Un échec de prolongation est toléré, comme au heartbeat de la boucle."""
+        if self._mur_s > MUR_APPEL_S and self.prolonger is not None:
+            try:
+                self.prolonger(self._mur_s + MARGE_BAIL_S)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("prolongation du bail avant un appel de %ss tolérée : %s",
+                               self._mur_s, e)
+        return self._post(corps)
 
     def _attendre_le_bac(self, name: str, corps: dict, d):
         """Le bac à sable du backend est plein (429 `sandbox_busy`) : rien n'a été lancé.
@@ -520,7 +591,7 @@ class McpSession:
             time.sleep(pause)
             attendu += pause
             self._n += 1
-            d = self._post(dict(corps, id=self._n))
+            d = self._poster_outil(dict(corps, id=self._n))
             delai = _bac_occupe(d)
         if delai is not None:
             logger.warning("%s : bac à sable toujours occupé après %ss, refus rendu "
