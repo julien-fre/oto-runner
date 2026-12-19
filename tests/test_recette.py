@@ -253,6 +253,79 @@ def test_un_recu_qui_porte_une_erreur_est_un_echec():
     assert recette.issue_du_recu({"stopped": "call_refused", "error": "x"}) == "failed"
 
 
+@pytest.mark.parametrize("recu", [
+    # Le code a LEVÉ (`harness_pont` : `{ok: False, error: <trace>}`) : aucun arrêt posé.
+    {"ok": False, "stopped": None, "error": "Traceback…\nKeyError: 'mrr'", "done": False},
+    # Refusé avant tout appel : un outil cité hors de la liste du travail.
+    {"ok": False, "stopped": None, "code": "tool_not_in_job", "error": "tool_not_in_job: …",
+     "done": False},
+    # `ok: False` sans message : un échec quand même, jamais un `done`.
+    {"ok": False, "stopped": None, "done": False},
+])
+def test_une_recette_code_qui_leve_est_un_echec(recu):
+    """Une recette-code qui lève rend `error` avec `stopped` None — elle sortait `done`,
+    le travail conclu en succès, aucune alerte (19/12/2026 : une recette-code dont un
+    appel était refusé `tool_not_in_job`, sans `try`, close `done`)."""
+    assert recette.issue_du_recu(recu) == "failed"
+
+
+def test_un_recu_trop_gros_est_partiel():
+    """`receipt_too_large` (`recipes/code.py`) : le code est allé au bout, ses écritures
+    sont faites, seul son `result` est trop gros pour le reçu — pas un échec."""
+    recu = {"ok": False, "stopped": None, "done": False,
+            "error": "receipt_too_large: the recipe returned more than 20000 characters"}
+    assert recette.issue_du_recu(recu) == "partial"
+
+
+def test_un_travail_dont_la_recette_code_leve_est_conclu_en_echec(mcps):
+    b = _FauxBackend({"receipt": {"ok": False, "calls": 2, "units": 0, "refused": 0,
+                                  "stopped": None, "writes": {}, "done": False,
+                                  "error": "Traceback…\nKeyError: 'mrr'"}})
+    W._traiter(b, _job(), recette)
+    _, _, ok, erreur, _, res = b.gestes[-1]
+    assert ok is False and res["outcome"] == "failed"
+    assert erreur.startswith("recipe_failed:") and "KeyError" in erreur
+    fin = [a for a in mcps[0].appels if a[0] == "run_finish"][0][1]
+    assert fin["outcome"] == "failed"
+
+
+def test_le_motif_garde_la_fin_d_une_longue_trace():
+    """La trace (jusqu'à 2000 caractères) dépasse la note (400) : l'exception est à la
+    FIN, c'est elle que l'alerte doit montrer."""
+    trace = "Traceback (most recent call last):\n" + "  File \"recipe.py\", line 9\n" * 80 \
+        + "oto.ToolError: tool_not_in_job: stripe_catalog"
+    motif = recette.motif_d_echec({"stopped": None, "error": trace})
+    assert len(motif) <= recette.conclusion._NOTE_MAX
+    assert motif.startswith("recipe_failed: …") and motif.endswith("stripe_catalog")
+    court = recette.motif_d_echec({"stopped": "invalid_input", "error": "unrecognized field"})
+    assert court == "invalid_input: unrecognized field"
+
+
+def test_le_motif_d_un_long_refus_garde_sa_tete():
+    """Un refus d'une ligne (`tool_not_in_job`, `recipes/code.py`) nomme ses outils en
+    TÊTE : couper par la fin les perdrait. Son code préfixe le motif."""
+    refus = ("tool_not_in_job: this recipe calls ['stripe_catalog', 'stripe_event'], which "
+             "agent 12 is not allowed to use (job 3). " + "Nothing was called. " * 40)
+    motif = recette.motif_d_echec({"ok": False, "stopped": None, "code": "tool_not_in_job",
+                                   "error": refus})
+    assert len(motif) <= recette.conclusion._NOTE_MAX
+    assert motif.startswith("tool_not_in_job: tool_not_in_job: this recipe calls ['stripe_catalog'")
+    assert motif.endswith("…")
+
+
+def test_un_recu_sans_ok_n_est_pas_un_echec():
+    """Le reçu d'une recette DÉCLARATIVE n'a pas de clé `ok` : son absence ne dit rien."""
+    assert recette.issue_du_recu({"stopped": None, "rows_built": 3, "done": True}) == "done"
+    assert recette.issue_du_recu({"ok": True, "stopped": None, "calls": 4}) == "done"
+    assert recette.issue_du_recu({"ok": True, "stopped": "max_calls"}) == "partial"
+    # Une borne ET une trace (le code n'a pas rattrapé le refus de budget) : échec, inchangé.
+    assert recette.issue_du_recu({"ok": False, "stopped": "max_calls",
+                                  "error": "ToolError: budget_exhausted"}) == "failed"
+    # Trop gros MAIS arrêté sur une borne : l'erreur l'emporte, comme avant.
+    assert recette.issue_du_recu({"ok": False, "stopped": "max_writes",
+                                  "error": "receipt_too_large: …"}) == "failed"
+
+
 # ── Le report : refusé AVANT de démarrer, le travail retourne à la file ──────
 
 class _FauxBackendAvecReport(_FauxBackend):

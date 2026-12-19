@@ -96,20 +96,49 @@ def est_recette(job: dict) -> bool:
 #: Arrêts qui disent que la recette n'a PAS fait son travail, même sans `error` posé :
 #: la forme des données a dérivé (le moteur refuse d'écrire des colonnes vides).
 _ARRETS_EN_ECHEC = frozenset({"mapping_drift"})
+#: Les erreurs d'un reçu de recette-code qui ne disent PAS que le code a échoué : il est
+#: allé au bout, ses écritures sont faites, seul son `result` était trop gros pour le
+#: reçu (`recipes/code.py`, oto-backend). `partial`, jamais `done` (le reçu l'a perdu).
+_ERREURS_NON_FATALES = ("receipt_too_large",)
 
 
 def issue_du_recu(recu: Optional[dict]) -> str:
     """`done` quand la recette est allée au bout ; `failed` quand le reçu porte une
-    ERREUR (outil refusé, arguments invalides, échec répété…) ou un arrêt d'échec ;
-    `partial` sur une BORNE (pages, budget, temps : elle reprendra). Vu en e2e local
-    (28/11/2026) : `invalid_input` non rejouable sortait `partial`."""
+    ERREUR (outil refusé, arguments invalides, échec répété, code qui a LEVÉ…) ou un
+    arrêt d'échec ; `partial` sur une BORNE (pages, budget, temps : elle reprendra).
+    Vu en e2e local (28/11/2026) : `invalid_input` non rejouable sortait `partial`.
+
+    L'erreur est lue AVANT l'arrêt : une recette-code qui lève rend `{ok: false,
+    error: <trace>}` SANS arrêt (`stopped` None) — lue après, elle sortait `done`
+    (19/12/2026 : un appel refusé `tool_not_in_job`, non rattrapé par le code). `ok`
+    n'existe que dans le reçu d'une recette-code : son absence (recette déclarative)
+    ne dit rien, `ok` faux ou nul dit un échec."""
     recu = recu or {}
     arret = recu.get("stopped")
+    erreur = recu.get("error")
+    if erreur or ("ok" in recu and not recu["ok"]):
+        if arret in _FINS_NATURELLES and str(erreur or "").startswith(_ERREURS_NON_FATALES):
+            return "partial"
+        return "failed"
     if arret in _FINS_NATURELLES:
         return "done"
-    if recu.get("error") or arret in _ARRETS_EN_ECHEC:
+    if arret in _ARRETS_EN_ECHEC:
         return "failed"
     return "partial"
+
+
+def motif_d_echec(recu: Optional[dict]) -> str:
+    """Le motif d'un travail conclu en échec, borné à la note : l'arrêt (ou le code du
+    refus), puis l'erreur. Une TRACE (plusieurs lignes) se lit par sa fin — l'exception
+    est sa dernière ligne, que couper par la tête perdait ; un message d'une ligne (un
+    refus qui nomme ses outils) se lit par sa tête."""
+    recu = recu or {}
+    tete = f"{recu.get('stopped') or recu.get('code') or 'recipe_failed'}: "
+    texte = str(recu.get("error") or "").strip()
+    place = conclusion._NOTE_MAX - len(tete)
+    if len(texte) > place:
+        texte = ("…" + texte[-(place - 1):]) if "\n" in texte else (texte[:place - 1] + "…")
+    return (tete + texte)[:conclusion._NOTE_MAX]
 
 
 def ligne_de_comptes(recu: Optional[dict], issue: str) -> str:
@@ -197,5 +226,5 @@ def traiter(backend, job: dict, file, note, tenu, mcp_factory) -> None:
     # du reçu, jamais un succès qui la cacherait.
     erreur = None
     if issue == "failed":
-        erreur = f"{(recu or {}).get('stopped') or 'recipe_failed'}: {(recu or {}).get('error') or ''}"[:conclusion._NOTE_MAX]
+        erreur = motif_d_echec(recu)
     file.complete(job["id"], ok=issue != "failed", error=erreur, run_id=run_id, result=resultat)
