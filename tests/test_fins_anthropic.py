@@ -7,7 +7,7 @@ coupée — se lisait comme une fin : sans appel, le travail concluait `done` su
 réponse tronquée ; avec un appel, la boucle exécutait un appel coupé.
 
 Ce que ces bancs tiennent :
-- `max_tokens`, `model_context_window_exceeded`, `pause_turn`, `stop_sequence`, une fin
+- `max_tokens`, `model_context_window_exceeded`, `schema_enforcement_failed`, `pause_turn`, `stop_sequence`, une fin
   absente, et `tool_use` sans aucun appel sont des fins ANORMALES : le tour les nomme
   avec leur motif brut et garde ses usages ;
 - une fin anormale arrête la boucle AVANT tout appel ;
@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from oto_runner import agent_llm as A
-from oto_runner import agent_runtime
+from oto_runner import agent_runtime, conclusion
 from oto_runner.agent_runtime import AgentSpec
 from tests.test_fins_et_arguments import _Outils
 
@@ -63,7 +63,8 @@ def _servir(monkeypatch, *reponses):
 
 
 @pytest.mark.parametrize("stop", ["max_tokens", "model_context_window_exceeded",
-                                  "pause_turn", "stop_sequence", None])
+                                  "pause_turn", "stop_sequence",
+                                  "schema_enforcement_failed", None])
 def test_une_fin_anormale_est_nommee_avec_son_motif_brut(monkeypatch, stop):
     _servir(monkeypatch, (stop, [_texte("la fiche est pr")]))
     turn = A.complete(system="s", messages=[], tools=[])
@@ -96,3 +97,21 @@ def test_un_appel_porte_par_une_sortie_coupee_n_est_pas_execute(monkeypatch):
     assert outils.appels == [], "un appel porté par une sortie coupée n'est pas exécuté"
     assert res.stopped == "fin_anormale"
     assert (res.defaut or {}).get("stop_reason") == "max_tokens"
+
+
+def test_une_sortie_hors_schema_est_un_echec_sans_appel_execute(monkeypatch):
+    """5.6 : `schema_enforcement_failed` revient en HTTP 200, avec un appel peut-être à
+    moitié écrit."""
+    _servir(monkeypatch, ("schema_enforcement_failed", [_appel()]), ("end_turn", [_texte("fini")]))
+    outils = _Outils()
+    res = agent_runtime.run(SPEC, outils, A, prompt="go", api_key="k")
+    assert outils.appels == []
+    assert conclusion.echec_nomme(res) == "fin_anormale (schema_enforcement_failed)"
+
+
+def test_un_refus_n_est_ni_execute_ni_conclu_done(monkeypatch):
+    """Un refus se conclut `blocked` (`worker` : seul `end_turn` donne `done`)."""
+    _servir(monkeypatch, ("refusal", [_appel()]), ("end_turn", [_texte("fini")]))
+    outils = _Outils()
+    res = agent_runtime.run(SPEC, outils, A, prompt="go", api_key="k")
+    assert outils.appels == [] and res.stopped == "refusal" and res.reply == ""

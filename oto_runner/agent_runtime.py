@@ -331,10 +331,14 @@ def _cap(text: str, limite: int) -> tuple[str, bool]:
             True)
 
 
-def _trim(messages: list) -> list:
+def _trim(messages: list, provider=None) -> list:
+    """Les derniers messages du fil. Ce que la coupe impose de réparer dépend de la forme
+    du fil : le provider qui le sait porte `fil_tronque` ; les autres gardent la coupe brute."""
     if len(messages) <= MAX_HISTORY_MESSAGES:
         return list(messages)
-    return list(messages[-MAX_HISTORY_MESSAGES:])
+    fenetre = list(messages[-MAX_HISTORY_MESSAGES:])
+    reparer = getattr(provider, "fil_tronque", None)
+    return reparer(fenetre, messages) if reparer else fenetre
 
 
 def execute_tool(spec: AgentSpec, transport: ToolTransport,
@@ -443,7 +447,7 @@ def _run(spec: AgentSpec, transport: ToolTransport, provider, compte: dict,
         if on_event:
             on_event(ev, champs)
 
-    messages = _trim(history or [])
+    messages = _trim(history or [], provider)
     plafond = max(1, spec.max_steps) if spec.max_steps else None
     # Lu UNE fois par déroulé, et DIT au journal : un passage se relit sans avoir
     # à deviner sous quel plafond de sortie d'outil il a tourné.

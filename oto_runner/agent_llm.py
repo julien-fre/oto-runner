@@ -21,6 +21,7 @@ Le reste du contrat est inchangé, et c'est lui qui compte :
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Callable, Optional
 
 from .comptage import POSTES
@@ -30,7 +31,7 @@ from .llm_types import EFFORT_SANS_RAISONNEMENT, LlmUnavailable, ToolCall, Turn
 # tourne sans humain qui regarde le compteur, et la campagne réelle a montré qu'un
 # modèle de milieu de gamme exécute correctement une procédure cadrée. Opus se
 # choisit par flotte ou par env quand le jugement le justifie.
-DEFAULT_MODEL = "claude-sonnet-5"
+DEFAULT_MODEL = "claude-sonnet-5-6"
 DEFAULT_EFFORT = "medium"
 DEFAULT_MAX_TOKENS = 8192
 
@@ -148,6 +149,86 @@ def format_tools(schemas: list[dict]) -> list[dict]:
     return list(schemas)
 
 
+# ── La pensée est liée à ce qui la précède ───────────────────────────────────
+# Depuis la génération 5.5, la signature d'un bloc de pensée enregistre `system`, `tools`
+# et tous les messages d'avant lui. Le rejouer après une modification de ce préfixe est
+# un 400 sur Opus 5.6 et Sonnet 5.6, pour tout compte (et peut l'être en 5.5).
+# Deux parades :
+#   - un fil TRONQUÉ ne garde aucun bloc de pensée (`fil_tronque`) : son début a changé,
+#     tous seraient invalides ;
+#   - `drop_block` pour le reste : l'API écarte les seuls blocs invalides au lieu de
+#     refuser. Un fil RECHARGÉ diffère de celui que le modèle a lu même sans troncature :
+#     images persistées en substitut, résultats retirés par le backend, dernier tour
+#     assistant écarté au transport puis revenu, prompt système ou schémas d'outils
+#     changés par un déploiement.
+_PENSEE = ("thinking", "redacted_thinking")
+_BETA_PENSEE_LIEE = "thinking-binding-controls-2026-08-01"
+_PENSEE_LIEE = {"type": "adaptive",
+                "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
+_ID_CLAUDE = re.compile(r"claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?")
+
+
+def pensee_liee(nom: str) -> bool:
+    """Ce modèle vérifie-t-il le préfixe de ses blocs de pensée ? Opus, Sonnet et Haiku
+    depuis 5.5, Fable et Mythos depuis 5.1. Tous pensent en `adaptive` par défaut : le
+    dire ne change rien d'autre. ⚠️ Un modèle plus ancien ne reçoit RIEN : Haiku 4.5
+    refuse `adaptive` (400), et sur Opus 4.6 à 4.8 il allumerait une pensée éteinte. Un
+    nom inconnu non plus."""
+    m = _ID_CLAUDE.fullmatch(nom)
+    if m is None:
+        return False
+    seuil = (5, 1) if m[1] in ("fable", "mythos") else (5, 5)
+    return (int(m[2]), int(m[3] or 0)) >= seuil
+
+
+def _blocs(message: Any) -> list:
+    contenu = message.get("content") if isinstance(message, dict) else None
+    return contenu if isinstance(contenu, list) else []
+
+
+def _ouvre_un_fil(message: Any) -> bool:
+    """Un message user sans résultat d'outil : le seul qui puisse ouvrir un fil."""
+    return (isinstance(message, dict) and message.get("role") == "user"
+            and not any(_block_type(b) == "tool_result" for b in _blocs(message)))
+
+
+def fil_tronque(fenetre: list, complet: list) -> list:
+    """Les derniers messages d'un fil trop long → un fil que l'API accepte.
+
+    Sans aucun bloc de pensée (cf. plus haut), ni le message assistant que ce retrait
+    viderait. Et avec un début valide : un `tool_result` de tête a perdu son appel, coupé
+    avec ce qui précède (400), et un fil s'ouvre par un message user — celui qui ouvrait
+    le fil complet, donc la consigne du run. Rend des copies : le fil persisté ne bouge pas."""
+    out: list = []
+    for m in fenetre:
+        blocs = _blocs(m)
+        gardes = [b for b in blocs if _block_type(b) not in _PENSEE]
+        if len(gardes) < len(blocs):
+            if not gardes:
+                continue
+            m = {**m, "content": gardes}
+        out.append(m)
+    while out and out[0].get("role") == "user" and not _ouvre_un_fil(out[0]):
+        out.pop(0)
+    if out and _ouvre_un_fil(out[0]):
+        return out
+    if complet and _ouvre_un_fil(complet[0]):
+        return [complet[0], *out]
+    while out and not _ouvre_un_fil(out[0]):   # fil sans ouverture lisible
+        out.pop(0)
+    return out
+
+
+def _dire_la_pensee_ecartee(resp: Any, on_event: Optional[Callable]) -> None:
+    """Les blocs que l'API a écartés, au journal : la requête aboutit, mais le modèle a
+    perdu ce raisonnement — sans trace, rien ne dirait pourquoi un tour repense."""
+    ecartes = [e if isinstance(e, dict) else getattr(e, "__dict__", {})
+               for e in getattr(resp, "input_transformations", None) or []]
+    if ecartes and on_event:
+        on_event("pensee_ecartee", {"blocs": [
+            {k: e.get(k) for k in ("type", "path", "reason")} for e in ecartes]})
+
+
 # ── Cache de prompt : un tour ne repaie plus la procédure ────────────────────
 # Le modèle est SANS ÉTAT : la boucle lui renvoie tout à chaque tour — procédure,
 # schémas d'outils, et tous les résultats d'outils déjà lus. Sans point de cache,
@@ -169,15 +250,14 @@ def format_tools(schemas: list[dict]) -> list[dict]:
 #
 # ⚠️ Trois limites documentées, assumées telles quelles :
 #   - un préfixe sous le MINIMUM du modèle n'est pas caché, SANS erreur ni
-#     avertissement (512 jetons sur Opus 5 / Fable 5, 1024 sur Sonnet 5 — notre
-#     défaut —, 2048 sur Opus 4.7, 4096 sur Opus 4.6 et Haiku 4.5) ; un run court
-#     ne verra donc rien, et c'est normal ;
+#     avertissement (512 jetons sur les modèles 5.5 et 5.6 — notre défaut — et sur
+#     Opus 5, 1024 sur Sonnet 5, 4096 sur Haiku 4.5) ; un run court ne verra donc
+#     rien, et c'est normal ;
 #   - un bloc de PENSÉE ne se marque pas : on remonte au dernier bloc marquable ;
 #   - le point mobile ne remonte que 20 blocs en arrière pour retrouver l'entrée
 #     précédente. Un tour qui appose plus de 20 blocs d'un coup (≥ 20 appels
 #     d'outils parallèles) la pousse hors de la fenêtre et réécrit tout le fil.
 CACHE_CONTROL = {"type": "ephemeral"}
-_NON_CACHABLES = ("thinking", "redacted_thinking")
 
 
 def _marque(bloc: dict) -> dict:
@@ -233,7 +313,7 @@ def fil_cache(messages: list) -> list:
         return messages
     i = len(blocs) - 1
     while i >= 0 and (not isinstance(blocs[i], dict)
-                      or _block_type(blocs[i]) in _NON_CACHABLES):
+                      or _block_type(blocs[i]) in _PENSEE):
         i -= 1
     if i < 0:          # un tour tout en pensée : rien à marquer ici
         return messages
@@ -257,9 +337,9 @@ def complete(*, system: str, messages: list, tools: list[dict],
     Toute erreur réseau/quota remonte à la boucle, qui décide (backoff du job).
 
     `on_event(type, champs)` : le journal du travail — le seam en sert UN seul
-    contrat aux deux adaptateurs. Ici il ne reçoit rien : le SDK Anthropic
-    retente lui-même les incidents de transport, et ce qu'il retente ne remonte
-    pas jusqu'ici. Côté OpenAI-compatible, la retentative est à nous et se dit.
+    contrat aux deux adaptateurs. Ici il ne reçoit que `pensee_ecartee` : le SDK
+    Anthropic retente lui-même les incidents de transport, et ce qu'il retente ne
+    remonte pas jusqu'ici. Côté OpenAI-compatible, la retentative est à nous et se dit.
 
     ⚠️ `modele` (et non `model`) : le paramètre porterait sinon le nom de la
     fonction du module qu'il remplace, et la masquerait dans tout le corps.
@@ -312,7 +392,12 @@ def complete(*, system: str, messages: list, tools: list[dict],
         kwargs["output_config"] = {"effort": effort_retenu}
     if tools:
         kwargs["tools"] = outils_cache(tools)
+    if pensee_liee(nom):
+        # Champ encore réservé à l'API bêta, donc non typé ici : le SDK le transmet tel quel.
+        kwargs["thinking"] = _PENSEE_LIEE
+        kwargs["extra_headers"] = {"anthropic-beta": _BETA_PENSEE_LIEE}
     resp = client.messages.create(**kwargs)
+    _dire_la_pensee_ecartee(resp, on_event)
 
     stop = getattr(resp, "stop_reason", None)
     # ⚠️ `input_tokens` n'est QUE le reste NON caché — le volume d'entrée réel vaut
@@ -353,8 +438,9 @@ def complete(*, system: str, messages: list, tools: list[dict],
     # n'appliquait pas. `max_tokens` (sortie coupée) se lisait comme une fin : le travail
     # concluait `done` sur une réponse tronquée, ou exécutait un appel coupé. Énumération
     # Anthropic lue le 14/09/2026 : end_turn | max_tokens | stop_sequence | tool_use |
-    # pause_turn | refusal (plus haut) | model_context_window_exceeded. Ce provider
-    # n'envoie ni séquence d'arrêt ni outil serveur, et une fin absente n'est pas une fin.
+    # pause_turn | refusal (plus haut) | model_context_window_exceeded, et depuis 5.6
+    # schema_enforcement_failed (sortie hors schéma : l'appel peut être à moitié écrit).
+    # Ce provider n'envoie ni séquence d'arrêt ni outil serveur, et une fin absente n'est pas une fin.
     anormale = stop != "end_turn" and not (stop == "tool_use" and calls)
     return Turn(text="\n".join(t for t in texts if t.strip()).strip(),
                 tool_calls=tuple(calls),

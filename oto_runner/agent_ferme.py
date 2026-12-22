@@ -57,7 +57,7 @@ ORG_DU_TRAVAIL = True     # le sandbox est celui de l'org DU TRAVAIL (`worker._c
 CLES_CLIENTS_EXIGEES = True
 WORKSPACE_SERVI = True    # le workspace d'une clé d'organisation part avec le run
 FAMILLE = "anthropic"
-DEFAULT_MODEL = "claude-sonnet-5"
+DEFAULT_MODEL = "claude-sonnet-5-6"   # connu du CLI depuis 2.1.354
 SOURCE_ATTENDUE = "ANTHROPIC_API_KEY"
 
 _ENV_AGENT, _ENV_JETON = agent_abonnement._ENV_AGENT, agent_abonnement._ENV_JETON

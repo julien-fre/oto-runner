@@ -72,7 +72,7 @@ OTO_RUNNER_ORG_KEYS_ONLY=1           # AUCUNE clé de plateforme : démarre sans
                                      # Avec OTO_RUNNER_METERS_USAGE=1 en plus : il tourne aussi sur
                                      # la clé PARTAGÉE à laquelle l'org a accès, servie par le backend
                                      # et réglée à son budget (cf. « Clé partagée, sans clé d'env »).
-OTO_RUNNER_MODEL=claude-sonnet-5     # le DÉFAUT du worker — un agent qui déclare son modèle le remplace (cf. « Le modèle »)
+OTO_RUNNER_MODEL=claude-sonnet-5-6   # le DÉFAUT du worker — un agent qui déclare son modèle le remplace (cf. « Le modèle »)
 OTO_RUNNER_ARMED=1                   # cf. ci-dessus
 OTO_RUNNER_PASSAGES_DIR=passages     # où le worker écrit le JOURNAL de chaque travail
 OTO_RUNNER_RELANCES_MAX=0            # relances d'un fil qui rend un appel au client
@@ -192,6 +192,8 @@ outil        un par appel : arguments, sortie ENTIÈRE telle que rendue par le t
 reprise_longueur  un tour coupé au plafond de complétion (`finish_reason: length`) et
              repris : n° de reprise, lectures exécutées, écritures non exécutées, appels
              écartés, consigne lue par le modèle
+pensee_ecartee  les blocs de pensée que l'API Anthropic a écartés de la requête, et pourquoi
+             (cf. « Blocs de pensée »)
 fin_anormale le tour qui a arrêté le déroulé sur une fin anormale, avec son motif brut
 fin          la raison d'arrêt, la réponse, l'usage cumulé
 resultat     le résultat DÉCLARÉ à la plateforme, l'outcome, la clôture du run —
@@ -252,9 +254,19 @@ Le modèle est sans état : chaque tour lui renvoie la procédure, les schémas
 d'outils et tous les résultats d'outils déjà lus. Le provider Anthropic pose donc
 **trois points de cache** (limite dure : 4) — dernier bloc du `system`, dernière
 définition d'`tools`, dernier bloc du dernier message — et une lecture en cache
-se facture ~0,1× le prix d'entrée. ⚠️ Un préfixe sous le minimum du modèle (1024
-jetons sur Sonnet 5) n'est **pas** caché, sans erreur ni avertissement : le seul
+se facture ~0,1× le prix d'entrée. ⚠️ Un préfixe sous le minimum du modèle (512
+jetons sur Sonnet 5.6) n'est **pas** caché, sans erreur ni avertissement : le seul
 juge est `usage_cache_read` au résultat du job (`null` = non déclaré, pas « pas de cache »).
+
+## Blocs de pensée (Anthropic, 5.5 et suivants)
+
+Un bloc de pensée n'est valable que derrière le `system`, les `tools` et les messages qui le
+précédaient ; rejoué après une modification, il est refusé en 400 (Opus 5.6 et Sonnet 5.6, tout
+compte). Un fil repris au-delà de 60 messages est tronqué : il part **sans** bloc de pensée, et
+rouvre sur la consigne du run. Pour les autres écarts d'un fil rechargé, chaque requête demande
+`prefix_mismatch_behavior: drop_block` : l'API écarte les blocs invalides, et le journal les nomme
+(`pensee_ecartee`). Les modèles plus anciens ne reçoivent pas ce réglage. La voie `claude-farm`
+laisse le CLI tenir son fil ; Claude Code ne connaît `claude-sonnet-5-6` que depuis 2.1.354.
 
 ## Un job
 
