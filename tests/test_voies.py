@@ -413,7 +413,7 @@ def test_le_repit_double_et_se_remet_a_zero(monkeypatch):
     monkeypatch.setattr(worker, "_POLL_S", 10)
     t = {"now": 1000.0}
     monkeypatch.setattr(voies.time, "monotonic", lambda: t["now"])
-    b = _Backend("anthropic", panne=BackendError("503"))
+    b = _Backend("anthropic", panne=ValueError("réponse illisible"))
     v = voies.Voie(nom="anthropic", plafond=None, env={}, backend=b, provider=_Provider,
                    reglages={"depot": "anthropic"})
     assert voies.essayer(v) is False and v.repit_jusqu_a == 1010.0
@@ -423,3 +423,18 @@ def test_le_repit_double_et_se_remet_a_zero(monkeypatch):
     assert v.repit_jusqu_a == 1031.0                            # 10 s, puis 20 s
     b.panne, t["now"] = None, 1032.0
     assert voies.essayer(v) is False and v.echecs == 0          # file vide : rétablie
+
+
+def test_un_claim_refuse_se_redemande_au_rythme_d_un_worker_seul(monkeypatch):
+    """Un backend qui redémarre refuse tous les claims : le pool ne doit pas rester muet
+    5 min après son retour."""
+    monkeypatch.setattr(worker, "_POLL_S", 10)
+    t = {"now": 1000.0}
+    monkeypatch.setattr(voies.time, "monotonic", lambda: t["now"])
+    b = _Backend("anthropic", panne=BackendError("502"))
+    v = voies.Voie(nom="anthropic", plafond=None, env={}, backend=b, provider=_Provider,
+                   reglages={"depot": "anthropic"})
+    for _ in range(5):
+        voies.essayer(v)
+        assert v.repit_jusqu_a == t["now"] + 10
+        t["now"] += 11

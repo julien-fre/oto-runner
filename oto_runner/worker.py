@@ -1064,8 +1064,8 @@ def main() -> None:
             "existe pour qu'un worker lancé par accident ne consomme rien.")
     # Le worker à VOIES (plusieurs familles, un secret et des réglages par voie) : seulement
     # si `OTO_RUNNER_LANES` est posé. Sans lui, tout ce qui suit est le worker d'avant.
-    from . import voies
-    if voies.mode_voies():
+    if (os.environ.get("OTO_RUNNER_LANES") or "").strip():
+        from . import voies
         voies.boucle()
         return
     backend = Backend(token=_secret_du_worker())

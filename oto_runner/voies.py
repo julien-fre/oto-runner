@@ -248,9 +248,12 @@ def rendre_creneau(fd) -> None:
         os.close(fd)
 
 
-def _repit(v: Voie, cause) -> None:
+def _repit(v: Voie, cause, doubler: bool = True) -> None:
+    """`doubler=False` : un claim refusé (backend redémarré, 502) se redemande au rythme
+    d'un worker seul, sinon tout le pool resterait muet longtemps après le retour du backend."""
     v.echecs += 1
-    delai = min(worker._POLL_S * 2 ** (v.echecs - 1), REPIT_MAX_S)
+    delai = (min(worker._POLL_S * 2 ** (v.echecs - 1), REPIT_MAX_S) if doubler
+             else worker._POLL_S)
     v.repit_jusqu_a = time.monotonic() + delai
     logger.warning("voie %s en répit %.0f s (échec %d) — les autres voies continuent : %s",
                    v.nom, delai, v.echecs, cause)
@@ -295,7 +298,7 @@ def essayer(v: Voie) -> bool:
                 try:
                     job = v.backend.claim(**v.reglages)
                 except BackendError as e:
-                    _repit(v, f"claim : {e}")
+                    _repit(v, f"claim : {e}", doubler=False)
                     return False
                 v.echecs = 0
                 if not job:
