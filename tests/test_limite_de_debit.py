@@ -52,7 +52,9 @@ def _poste(monkeypatch, reponses):
 
 def test_le_refus_du_proxy_se_reconnait():
     assert debit.refus_du_proxy(_proxy())
-    assert debit.refus_du_proxy(_Rep(429, "trop"))  # texte, pas un objet
+    sse = _Rep(429, None)
+    sse.content = b'event: message\ndata: {"jsonrpc": "2.0", "error": {"code": "sandbox_busy"}}\n'
+    assert not debit.refus_du_proxy(sse), "un refus du backend encadré en SSE n'est pas le proxy"
     assert not debit.refus_du_proxy(_Rep(429, {"error": "daily_spend_limit"}))
     assert not debit.refus_du_proxy(_Rep(429, {"jsonrpc": "2.0", "error": {}}))
     assert not debit.refus_du_proxy(_Rep(200, {}))

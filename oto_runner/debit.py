@@ -30,14 +30,11 @@ PATIENCE_S = 150
 
 
 def refus_du_proxy(r) -> bool:
-    """Un 429 dont le corps n'est pas un objet JSON qui nomme quelque chose."""
+    """Un 429 au corps VIDE : celui du proxy. Le backend, lui, dit toujours pourquoi
+    (JSON, ou JSON-RPC éventuellement encadré en `data:` sur `/mcp`)."""
     if getattr(r, "status_code", None) != 429:
         return False
-    try:
-        d = r.json()
-    except Exception:  # noqa: BLE001 — corps vide ou texte : le proxy
-        return True
-    return not (isinstance(d, dict) and (d.get("error") or d.get("code") or d.get("jsonrpc")))
+    return not (getattr(r, "content", b"") or b"").strip()
 
 
 def _retry_after(r) -> Optional[int]:

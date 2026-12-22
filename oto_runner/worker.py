@@ -829,7 +829,9 @@ def _traiter(backend: Backend, job: dict, provider,
                                       token=jeton)
                 break
             except BackendError as e:
-                if essai == 2:
+                if essai == 2 or (e.status == 429 and not e.code):
+                    # Un 429 du proxy a déjà été attendu au transport (`debit.py`) :
+                    # le rejouer ici empilerait les attentes contre le bail.
                     raise
                 logger.warning("thread_append %s (essai %s) : %s", run_id, essai + 1, e)
                 time.sleep(2 * (essai + 1))
