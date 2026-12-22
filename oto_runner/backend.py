@@ -13,6 +13,7 @@ from typing import Any, Optional
 import requests
 
 from .deadline import DeadlineExceeded, get_with_deadline, post_with_deadline
+from .debit import sous_le_debit
 import logging
 
 logger = logging.getLogger(__name__)
@@ -98,8 +99,10 @@ class Backend:
         vol le 27/08 à 08:26 — 5 jours de campagne nominale, puis un traceback
         pour un backend lent de 60 s. La conversion vit ICI, à la source : le
         driver, le worker (appose, extend) et la flotte en héritent d'un coup."""
+        # Un 429 du proxy (limite de débit par IP, partagée par la box) s'attend ici,
+        # pour tous les appels : rien n'a été servi (`debit.py`, 22/12/2026).
         try:
-            return fn(self.base + chemin, **kw)
+            return sous_le_debit(chemin, lambda: fn(self.base + chemin, **kw))
         except (requests.RequestException, DeadlineExceeded) as e:
             raise BackendError(f"{chemin} → réseau : {type(e).__name__} "
                                f"{str(e)[:200]}", status=None)
