@@ -53,6 +53,13 @@ _ENV_AGENT = "OTO_FERME_URL"
 _ENV_JETON = "OTO_FERME_TOKEN"
 _PROLONGER_S = 60
 _LECTURE_S = 600    # silence toléré entre deux événements (un outil lent)
+#: La durée d'un run dont l'agent n'en déclare AUCUNE : celle que la ferme pose déjà
+#: d'office à l'unité (`RuntimeMaxSec=1800`, claude-sandbox-manager). Le worker la tient
+#: aussi, et l'envoie : sans elle, un run arrêté par ce filet se lisait « le CLI n'a rendu
+#: aucun résultat », un échec rejoué jusqu'au plafond de tentatives, au lieu de la borne
+#: `max_seconds`. Mesuré sur 14 jours de runs par abonnement sans durée déclarée :
+#: p99 1 138 s, le plus long 1 804 s (arrêté par ce filet) — rien de légitime n'est coupé.
+DUREE_PAR_DEFAUT_S = 1800
 # Le fil borne un tour à 256 000 caractères (oto-backend, `run_thread`) : une sortie d'outil
 # se coupe AVANT, bloc par bloc, et la coupe se DIT dans le texte gardé.
 _SORTIE_MAX = 50_000
@@ -613,6 +620,7 @@ def run_once(*, instructions: str, inputs: str, tools, api_key: Optional[str] = 
     if mcp is None:
         raise RuntimeError("travail d'abonnement sans session MCP : le relais n'aurait aucun contexte")
     resolve_key()
+    max_seconds = duree_du_run(max_seconds)
     corps = {
         "prompt": inputs,
         "model": _modele_du_cli(modele or model()),
@@ -688,6 +696,12 @@ def champ_des_tours(max_turns: Optional[int]) -> dict:
     if not max_turns:
         return {}
     return {"max_turns": max(_TOURS_MIN, int(max_turns))}
+
+
+def duree_du_run(max_seconds: Optional[int]) -> int:
+    """La durée murale du run : celle que l'agent déclare, sinon `DUREE_PAR_DEFAUT_S`.
+    Un run de la ferme a TOUJOURS une échéance — la ferme en pose une de toute façon."""
+    return int(max_seconds) if max_seconds else DUREE_PAR_DEFAUT_S
 
 
 def echeance_du_run(max_seconds: Optional[int], horloge) -> Optional[float]:

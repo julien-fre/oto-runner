@@ -251,3 +251,11 @@ def test_seul_le_worker_de_ferme_declare_son_moteur(monkeypatch):
     assert vus[1]["engine"] == "farm"
     from oto_runner import agent_llm
     assert getattr(agent_llm, "ENGINE", "") == "", "la boucle ne se dit pas de la ferme"
+
+
+def test_sans_duree_declaree_le_run_par_cle_porte_la_duree_par_defaut(ferme):
+    """La voie par clé partage les places et le filet de la ferme : même durée par défaut."""
+    from oto_runner import agent_abonnement as A
+    ferme["reponses"].append(Reponse(200, [INIT, FIN]))
+    _lancer()
+    assert ferme["post"][-1][1]["max_seconds"] == A.DUREE_PAR_DEFAUT_S

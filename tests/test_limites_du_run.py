@@ -5,7 +5,9 @@
 - ferme (`claude-subscription`) : jetons et échéance tenus EN VOL sur le flux du CLI,
   qui répète l'usage d'un message sur chacun de ses blocs et n'y annonce qu'une sortie
   partielle ;
-- et partout : sans limite déclarée, AUCUNE échéance nouvelle.
+- et partout ailleurs : sans limite déclarée, AUCUNE échéance nouvelle. La ferme, elle,
+  pose toujours une durée à l'unité : un run qui n'en déclare pas y tient la sienne
+  (`A.DUREE_PAR_DEFAUT_S`), et la borne se lit `max_seconds`, pas une panne.
 
 Les flux sont SYNTHÉTIQUES — la forme d'un flux réel, aucune de ses valeurs (dépôt public).
 """
@@ -326,3 +328,112 @@ def test_deux_cles_du_meme_modele_s_additionnent():
     res = A.lire_flux([INIT, fin])
     assert res.par_modele == {"claude-x": {"entree": 8, "sortie": 14, "cache_lu": 0,
                                            "cache_ecrit": 0, "cout_usd": 0.15}}
+
+
+# ── ferme : la durée par défaut, quand l'agent n'en déclare aucune ──────────
+
+class _ReponseFlux:
+    """La réponse de la ferme : un flux, dont le générateur peut avancer l'horloge."""
+
+    def __init__(self, evenements):
+        self.status_code, self.text, self._ev = 200, "", evenements
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def close(self):
+        pass
+
+    def iter_lines(self, decode_unicode=True):
+        import json
+        return (json.dumps(e) for e in self._ev)
+
+
+@pytest.fixture
+def ferme_abonnement(monkeypatch):
+    import types
+    monkeypatch.setenv("OTO_FERME_URL", "http://ferme:8190/")
+    monkeypatch.setenv("OTO_FERME_TOKEN", "t")
+    vu = {"corps": [], "reponses": []}
+
+    def post(url, json=None, **kw):
+        vu["corps"].append(json)
+        return vu["reponses"].pop(0)
+    monkeypatch.setattr(A.requests, "post", post)
+    vu["mcp"] = types.SimpleNamespace(url="https://mcp", token="j", org=1, project=2,
+                                      run_id="r1")
+    return vu
+
+
+def _abonnement(vu, **kw):
+    return A.run_once(instructions="i", inputs="go", tools=["data_rows"], modele="sub:sonnet",
+                      sandbox="sbx", mcp=vu["mcp"], attendre=lambda s: None, **kw)
+
+
+def test_la_duree_par_defaut_est_le_filet_de_la_ferme():
+    assert A.duree_du_run(None) == A.DUREE_PAR_DEFAUT_S == 1800
+    assert A.duree_du_run(0) == A.DUREE_PAR_DEFAUT_S
+    assert A.duree_du_run(600) == 600, "une durée déclarée l'emporte, plus courte"
+    assert A.duree_du_run(3600) == 3600, "… ou plus longue"
+
+
+def test_sans_duree_declaree_le_run_d_abonnement_porte_la_duree_par_defaut(ferme_abonnement):
+    ferme_abonnement["reponses"].append(_ReponseFlux([INIT, FIN]))
+    assert _abonnement(ferme_abonnement).stopped == "end_turn"
+    assert ferme_abonnement["corps"][0]["max_seconds"] == A.DUREE_PAR_DEFAUT_S
+
+
+def test_une_duree_declaree_part_telle_quelle(ferme_abonnement):
+    ferme_abonnement["reponses"].append(_ReponseFlux([INIT, FIN]))
+    _abonnement(ferme_abonnement, max_seconds=900)
+    assert ferme_abonnement["corps"][0]["max_seconds"] == 900
+
+
+def test_sans_duree_declaree_l_unite_arretee_par_le_filet_est_une_borne(ferme_abonnement):
+    """Avant : sans échéance, l'unité tuée à 1 800 s par la ferme rendait « aucun
+    résultat » — un échec, rejoué. C'est la borne atteinte, conclue `max_seconds`."""
+    h = Horloge()
+
+    def flux():
+        yield INIT
+        yield from FLUX[:2]
+        h.t = A.DUREE_PAR_DEFAUT_S + 5
+        yield {"type": "ferme_resume", "code": 143, "connecte": True,
+               "erreur": "unité arrêtée"}
+    ferme_abonnement["reponses"].append(_ReponseFlux(flux()))
+    res = _abonnement(ferme_abonnement, horloge=h)
+    assert res.stopped == "max_seconds"
+    assert conclusion.resultat_declare(res, "sub:sonnet")["stopped"] == "max_seconds"
+
+
+def test_sans_duree_declaree_un_flux_qui_ne_s_arrete_pas_est_coupe(ferme_abonnement):
+    """Un CLI qui parle sans fin (aucun silence) : le worker coupe à la durée par défaut."""
+    h = Horloge()
+
+    def flux():
+        yield INIT
+        while True:
+            h.t += 60
+            yield FLUX[0]
+    ferme_abonnement["reponses"].append(_ReponseFlux(flux()))
+    res = _abonnement(ferme_abonnement, horloge=h)
+    assert res.stopped == "max_seconds"
+    assert A.DUREE_PAR_DEFAUT_S <= h.t < A.DUREE_PAR_DEFAUT_S + 120
+
+
+def test_sans_duree_declaree_le_silence_tolere_ne_passe_pas_l_echeance(ferme_abonnement,
+                                                                        monkeypatch):
+    """La lecture (silence entre deux événements) reste bornée par l'échéance."""
+    vu = {}
+    reel = A.poster_le_run
+
+    def espion(url, corps, entetes, lecture, **kw):
+        vu["lecture"] = lecture
+        return reel(url, corps, entetes, lecture, **kw)
+    monkeypatch.setattr(A, "poster_le_run", espion)
+    ferme_abonnement["reponses"].append(_ReponseFlux([INIT, FIN]))
+    _abonnement(ferme_abonnement)
+    assert vu["lecture"] == min(A._LECTURE_S, A.DUREE_PAR_DEFAUT_S)

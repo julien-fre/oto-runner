@@ -141,6 +141,8 @@ def run_once(*, instructions: str, inputs: str, tools, api_key: Optional[str] = 
         raise RuntimeError("travail sans org : aucun sandbox d'org où le lancer")
     slug = sandbox or sandbox_de_l_org(org)
     _assurer_sandbox(slug)
+    # Toujours une échéance : celle de l'agent, sinon le filet de la ferme (`duree_du_run`).
+    max_seconds = agent_abonnement.duree_du_run(max_seconds)
     corps = {
         "prompt": inputs,
         "model": modele or model(),
