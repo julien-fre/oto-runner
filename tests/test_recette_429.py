@@ -244,6 +244,55 @@ def test_la_patience_du_rapport_est_bornee(monkeypatch, pauses):
     assert f.noms().count("run_recipe") == 1
 
 
+def test_la_patience_s_arrete_avant_la_fin_du_bail(pauses):
+    """Le bail ne se prolonge plus (l'`extend` est refusé en 429 lui aussi) : l'attente
+    s'arrête avant son échéance connue, jamais au-delà — et le refus remonte."""
+    maintenant = [1000.0]
+
+    def horloge():
+        return maintenant[0]
+
+    def dormir(s):
+        pauses.append(s)
+        maintenant[0] += s
+
+    class _F:
+        def extend(self, job_id, lease_seconds=600):
+            raise _bd()
+
+    tenu = conclusion.RunEnCours(fin_du_bail=1000.0 + 40)
+
+    def geste():
+        raise _bd()
+
+    with pytest.raises(BackendError):
+        conclusion.avec_patience(geste, patience_s=300, file=_F(), job_id=1, tenu=tenu,
+                                 dormir=dormir, horloge=horloge)
+    assert sum(pauses) <= 40 - conclusion._GARDE_BAIL_S
+    assert pauses == [5, 10, 15]
+
+
+def test_une_prolongation_reussie_repousse_l_echeance(pauses):
+    class _F:
+        def __init__(self):
+            self.baux = []
+
+        def extend(self, job_id, lease_seconds=600):
+            self.baux.append(lease_seconds)
+
+    f, tenu, essais = _F(), conclusion.RunEnCours(fin_du_bail=0.0), []
+
+    def geste():
+        essais.append(1)
+        if len(essais) < 3:
+            raise _bd()
+        return "ok"
+
+    assert conclusion.avec_patience(geste, patience_s=300, file=f, job_id=1,
+                                    tenu=tenu) == "ok"
+    assert f.baux == [300 + 120, 295 + 120] and tenu.fin_du_bail > 0
+
+
 def test_un_retry_after_demesure_est_ramene_a_la_borne(pauses):
     essais = []
 
@@ -316,14 +365,18 @@ def test_un_appel_direct_en_200_ne_leve_pas(monkeypatch):
     assert s.outil("run_start", {})["run_id"] == "r"
 
 
-def test_l_ouverture_en_429_leve_sans_insister(monkeypatch):
-    envois = []
+def test_l_ouverture_en_429_leve_apres_ses_trois_essais(monkeypatch):
+    """Les trois essais espacés de l'ouverture restent (tous les workers en vivent) ;
+    un 429 jusqu'au dernier est NOMMÉ au lieu d'un « sans session id » muet."""
+    import time
+    envois, pauses = [], []
 
     def _post(url, **kw):
         envois.append(kw)
         return _reponse(429, b"", {"Retry-After": "abc"})
 
     monkeypatch.setattr(M, "post_with_deadline", _post)
+    monkeypatch.setattr(time, "sleep", pauses.append)
     with pytest.raises(McpTropDeRequetes) as e:
         McpSession(url="http://x", token="t")
-    assert len(envois) == 1 and e.value.retry_after is None
+    assert len(envois) == 3 and pauses == [5, 10, 15] and e.value.retry_after is None

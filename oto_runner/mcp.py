@@ -346,12 +346,12 @@ class McpSession:
             if self.session:
                 self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
                 return
-            if self.dernier_statut == 429:
-                # Limite de débit : rien n'a été servi. L'appelant décide (un travail
-                # de recette se REPORTE) ; insister ici ne ferait qu'ajouter du débit.
-                raise McpTropDeRequetes("initialize MCP → 429 (limite de débit)",
-                                        self.dernier_retry_after)
             _t.sleep(5 * (essai + 1))
+        if self.dernier_statut == 429:
+            # Limite de débit jusqu'au dernier essai : rien n'a été servi. Nommée, pour
+            # que l'appelant décide (un travail de recette se REPORTE).
+            raise McpTropDeRequetes("initialize MCP → 429 (limite de débit) après 3 essais",
+                                    self.dernier_retry_after)
         raise RuntimeError(
             "initialize MCP sans session id après 3 essais — backend indisponible ?")
 

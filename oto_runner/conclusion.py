@@ -51,6 +51,9 @@ class RunEnCours:
     # Les runs que l'AGENT a ouverts lui-même (cf. `runs_de_l_agent`) : suivis au fil
     # du journal, fermés à la conclusion s'il ne l'a pas fait.
     agent: RunsDeLAgent = field(default_factory=RunsDeLAgent)
+    # L'échéance CONNUE du bail (horloge monotone), posée à chaque prolongation réussie ;
+    # None = inconnue. La patience d'un rapport ne la dépasse jamais (`avec_patience`).
+    fin_du_bail: Optional[float] = None
 
 
 def fermer_la_session(tenu: RunEnCours) -> None:
@@ -114,16 +117,21 @@ RECUL_RAPPORT_S = (5, 10, 20, 40, 60)
 
 
 def avec_patience(geste, *, patience_s: int, file=None, job_id=None, note=None,
-                  quoi: str = "rapport", dormir=None):
+                  quoi: str = "rapport", tenu: Optional[RunEnCours] = None,
+                  dormir=None, horloge=None):
     """Rejoue `geste()` tant qu'il est refusé en 429, jusqu'à `patience_s` secondes
     d'attente cumulée ; tout autre refus, ou la patience épuisée, LÈVE le dernier.
 
     Pour les RAPPORTS d'un travail dont le travail est fait (`complete`, `run_finish`,
     `defer`) : un 429 n'a rien servi, rejouer ne double rien — et c'est la recette, jamais
-    rejouée, qui ne doit pas perdre son reçu (22/12/2026, travail 137367). Le bail est
-    porté au-delà de chaque attente (`extend`, au mieux : un 429 sur lui est toléré) pour
-    que le rapport arrive pendant qu'il tient encore."""
+    rejouée, qui ne doit pas perdre son reçu (22/12/2026, travail 137367).
+
+    DANS le bail : avant chaque attente, le bail est prolongé au mieux (`extend` ; un
+    refus, 429 compris, est toléré) et, quand son échéance est connue
+    (`tenu.fin_du_bail`), l'attente s'arrête avant elle — un rapport après le bail
+    serait refusé, le travail ne nous appartenant plus."""
     dormir = dormir or time.sleep
+    horloge = horloge or time.monotonic
     attendu, essai = 0, 0
     while True:
         essai += 1
@@ -136,20 +144,33 @@ def avec_patience(geste, *, patience_s: int, file=None, job_id=None, note=None,
             dit = getattr(e, "retry_after", None)
             pause = max(1, min(dit if dit is not None else recul, RECUL_RAPPORT_S[-1],
                                patience_s - attendu))
+            if file is not None and job_id is not None:
+                bail = patience_s - attendu + _MARGE_BAIL_S
+                try:
+                    file.extend(job_id, lease_seconds=bail)
+                    if tenu is not None:
+                        tenu.fin_du_bail = horloge() + bail
+                except Exception as e2:  # noqa: BLE001 — au mieux
+                    logger.info("job %s : prolongation du bail tolérée (%s)", job_id, e2)
+            fin = getattr(tenu, "fin_du_bail", None)
+            if fin is not None:
+                reste = int(fin - horloge() - _GARDE_BAIL_S)
+                if reste < 1:
+                    logger.warning("job %s : %s refusé en 429, bail à son terme — "
+                                   "plus d'attente", job_id, quoi)
+                    raise
+                pause = min(pause, reste)
             if note is not None:
                 note("rapport_reporte", quoi=quoi, essai=essai, attente=pause,
                      erreur=str(e)[:_NOTE_MAX])
             logger.warning("job %s : %s refusé en 429 (essai %s), nouvel essai dans %ss",
                            job_id, quoi, essai, pause)
-            if file is not None and job_id is not None:
-                try:
-                    file.extend(job_id, lease_seconds=patience_s - attendu + _MARGE_BAIL_S)
-                except Exception as e2:  # noqa: BLE001 — au mieux
-                    logger.info("job %s : prolongation du bail tolérée (%s)", job_id, e2)
             dormir(pause)
             attendu += pause
 
 
+#: Ce que la patience garde avant l'échéance connue du bail.
+_GARDE_BAIL_S = 10
 #: Ce que le bail garde au-delà de la patience d'un rapport.
 _MARGE_BAIL_S = 120
 
@@ -169,7 +190,8 @@ def clore(tenu: RunEnCours, outcome: str, note: Optional[str] = None,
     try:
         avec_patience(lambda: tenu.mcp.outil("run_finish", {
             "run_id": tenu.run_id, "outcome": outcome, "note": note}),
-            patience_s=patience_s, file=file, job_id=job_id, quoi="run_finish")
+            patience_s=patience_s, file=file, job_id=job_id, quoi="run_finish",
+            tenu=tenu)
         return "ok"
     except Exception as e:  # noqa: BLE001 — cf. docstring
         logger.warning("job %s : run_finish refusé (%s)", job_id, e)
@@ -316,7 +338,8 @@ def _fin_du_tour(defaut: dict) -> Optional[str]:
 
 
 def rendre(file, job_id, ok: bool, error: Optional[str], run_id: Optional[str],
-           result: Optional[dict], note, patience_s: int = 0) -> Optional[dict]:
+           result: Optional[dict], note, patience_s: int = 0,
+           tenu: Optional[RunEnCours] = None) -> Optional[dict]:
     """`complete` — et ce qu'on fait quand la file ne prend pas la conclusion.
 
     Le travail a CONCLU : son run est clos avec sa vraie issue, et `resultat` est
@@ -347,7 +370,7 @@ def rendre(file, job_id, ok: bool, error: Optional[str], run_id: Optional[str],
                 lambda: file.complete(job_id, ok=ok, error=error, run_id=run_id,
                                       result=charge),
                 patience_s=patience_s, file=file, job_id=job_id, note=note,
-                quoi="complete")
+                quoi="complete", tenu=tenu)
         except BackendError as e:
             code = getattr(e, "code", None)
             note("conclusion_refusee", essai=envoi, status=e.status, code=code, erreur=str(e))
@@ -476,7 +499,7 @@ def en_echec(journal_, tenu: RunEnCours, job: dict, file,
                                             run_id=tenu.run_id,
                                             result=resultat_partiel(e, modele_demande)),
                       patience_s=patience_s, file=file, job_id=job.get("id"),
-                      quoi="complete")
+                      quoi="complete", tenu=tenu)
     except BackendError as e2:
         # Bail déjà perdu (re-claimé ailleurs) : le job ne nous appartient plus,
         # on n'insiste pas.

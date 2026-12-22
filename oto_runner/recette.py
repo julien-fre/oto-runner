@@ -29,6 +29,7 @@ pas ici : ce worker n'est qu'un exécutant de file qui porte une identité.
 from __future__ import annotations
 
 import os
+import time
 from typing import Optional
 
 from . import conclusion
@@ -229,7 +230,8 @@ def traiter(backend, job: dict, file, note, tenu, mcp_factory) -> None:
             file=file)
         rep = conclusion.avec_patience(lambda: verbe(job["id"], attente, raison),
                                        patience_s=PATIENCE_RAPPORT_S, file=file,
-                                       job_id=job.get("id"), note=note, quoi="defer")
+                                       job_id=job.get("id"), note=note, quoi="defer",
+                                       tenu=tenu)
         note("reporte", code=code, retry_after=attente, run_id=tenu.run_id,
              run_finish=cloture, file=rep)
         return True
@@ -241,6 +243,7 @@ def traiter(backend, job: dict, file, note, tenu, mcp_factory) -> None:
     #    en 429 lu comme une réponse vide).
     try:
         file.extend(job["id"], lease_seconds=BAIL_S)
+        tenu.fin_du_bail = time.monotonic() + BAIL_S
         mcp = tenu.mcp = mcp_factory(project=p.get("project_id"), org=org, token=jeton)
         d = mcp.outil("run_start",
                       {"label": p.get("label") or f"recette {recette.get('slug')}"})
@@ -294,4 +297,5 @@ def traiter(backend, job: dict, file, note, tenu, mcp_factory) -> None:
     # Le travail est FAIT : ses rapports refusés en 429 se rejouent (jamais la recette),
     # le bail prolongé d'autant. Un refus qui reste se dit en erreur, sans rien rejouer.
     conclusion.rendre(file, job["id"], ok=issue != "failed", error=erreur, run_id=run_id,
-                      result=resultat, note=note, patience_s=PATIENCE_RAPPORT_S)
+                      result=resultat, note=note, patience_s=PATIENCE_RAPPORT_S,
+                      tenu=tenu)
