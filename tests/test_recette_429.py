@@ -217,9 +217,10 @@ def test_complete_en_429_se_rejoue_sans_rejouer_la_recette(monkeypatch, pauses):
     assert noms.count("run_recipe") == 1
     assert noms.count("complete") == 3
     assert pauses == [5, 7]
-    # Le bail est porté au-delà de chaque attente.
+    # Le bail (BAIL_S, posé au départ) couvre encore les attentes : aucun `extend`, qui
+    # le raccourcirait.
     prolongations = [g for g in f.gestes[noms.index("complete"):] if g[0] == "extend"]
-    assert len(prolongations) == 2
+    assert prolongations == []
     _, _, ok, _, run_id, res = [g for g in f.gestes if g[0] == "complete"][-1]
     assert ok is True and run_id == "run-1" and res["outcome"] == "done"
 
@@ -290,7 +291,34 @@ def test_une_prolongation_reussie_repousse_l_echeance(pauses):
 
     assert conclusion.avec_patience(geste, patience_s=300, file=f, job_id=1,
                                     tenu=tenu) == "ok"
-    assert f.baux == [300 + 120, 295 + 120] and tenu.fin_du_bail > 0
+    # Le premier `extend` recule le bail échu ; le second ne le reculerait pas : omis.
+    assert f.baux == [300 + 120] and tenu.fin_du_bail > 0
+
+
+def test_un_bail_encore_long_n_est_pas_raccourci(pauses):
+    """Après une recette courte, le bail tient encore ~1000 s : aucun `extend` (il
+    POSERAIT le bail à maintenant + patience, donc le raccourcirait)."""
+    import time as _t
+
+    class _F:
+        def __init__(self):
+            self.baux = []
+
+        def extend(self, job_id, lease_seconds=600):
+            self.baux.append(lease_seconds)
+
+    f, essais = _F(), []
+    tenu = conclusion.RunEnCours(fin_du_bail=_t.monotonic() + 1000)
+
+    def geste():
+        essais.append(1)
+        if len(essais) < 3:
+            raise _bd()
+        return "ok"
+
+    assert conclusion.avec_patience(geste, patience_s=300, file=f, job_id=1,
+                                    tenu=tenu) == "ok"
+    assert f.baux == [] and pauses == [5, 10]
 
 
 def test_un_retry_after_demesure_est_ramene_a_la_borne(pauses):

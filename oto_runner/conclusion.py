@@ -144,8 +144,13 @@ def avec_patience(geste, *, patience_s: int, file=None, job_id=None, note=None,
             dit = getattr(e, "retry_after", None)
             pause = max(1, min(dit if dit is not None else recul, RECUL_RAPPORT_S[-1],
                                patience_s - attendu))
-            if file is not None and job_id is not None:
-                bail = patience_s - attendu + _MARGE_BAIL_S
+            bail = patience_s - attendu + _MARGE_BAIL_S
+            connue = getattr(tenu, "fin_du_bail", None)
+            # `extend` POSE le bail à maintenant + `bail` : il ne sert que s'il le RECULE
+            # (sinon il raccourcirait un bail encore long, et coûterait une requête de
+            # plus contre la même limite de débit).
+            if file is not None and job_id is not None and (
+                    connue is None or horloge() + bail > connue):
                 try:
                     file.extend(job_id, lease_seconds=bail)
                     if tenu is not None:
