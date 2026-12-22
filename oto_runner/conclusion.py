@@ -102,8 +102,60 @@ def clore_ceux_de_l_agent(tenu: RunEnCours, outcome: str, job_id=None) -> list:
     return clos
 
 
+def trop_de_requetes(e: BaseException) -> bool:
+    """Le refus est-il un 429 — une limite de débit, la requête n'a PAS été servie ?
+    Sur la file (`BackendError`) comme sur le MCP (`mcp.McpTropDeRequetes`)."""
+    return getattr(e, "status", None) == 429
+
+
+#: Le recul d'un rapport refusé en 429 quand le serveur ne dit pas combien : 5, 10, 20,
+#: 40 s puis 60 s. Un `Retry-After` prime, ramené à cette borne haute.
+RECUL_RAPPORT_S = (5, 10, 20, 40, 60)
+
+
+def avec_patience(geste, *, patience_s: int, file=None, job_id=None, note=None,
+                  quoi: str = "rapport", dormir=None):
+    """Rejoue `geste()` tant qu'il est refusé en 429, jusqu'à `patience_s` secondes
+    d'attente cumulée ; tout autre refus, ou la patience épuisée, LÈVE le dernier.
+
+    Pour les RAPPORTS d'un travail dont le travail est fait (`complete`, `run_finish`,
+    `defer`) : un 429 n'a rien servi, rejouer ne double rien — et c'est la recette, jamais
+    rejouée, qui ne doit pas perdre son reçu (22/12/2026, travail 137367). Le bail est
+    porté au-delà de chaque attente (`extend`, au mieux : un 429 sur lui est toléré) pour
+    que le rapport arrive pendant qu'il tient encore."""
+    dormir = dormir or time.sleep
+    attendu, essai = 0, 0
+    while True:
+        essai += 1
+        try:
+            return geste()
+        except Exception as e:  # noqa: BLE001 — seul le 429 est rattrapé
+            if not trop_de_requetes(e) or attendu >= patience_s:
+                raise
+            recul = RECUL_RAPPORT_S[min(essai - 1, len(RECUL_RAPPORT_S) - 1)]
+            dit = getattr(e, "retry_after", None)
+            pause = max(1, min(dit if dit is not None else recul, RECUL_RAPPORT_S[-1],
+                               patience_s - attendu))
+            if note is not None:
+                note("rapport_reporte", quoi=quoi, essai=essai, attente=pause,
+                     erreur=str(e)[:_NOTE_MAX])
+            logger.warning("job %s : %s refusé en 429 (essai %s), nouvel essai dans %ss",
+                           job_id, quoi, essai, pause)
+            if file is not None and job_id is not None:
+                try:
+                    file.extend(job_id, lease_seconds=patience_s - attendu + _MARGE_BAIL_S)
+                except Exception as e2:  # noqa: BLE001 — au mieux
+                    logger.info("job %s : prolongation du bail tolérée (%s)", job_id, e2)
+            dormir(pause)
+            attendu += pause
+
+
+#: Ce que le bail garde au-delà de la patience d'un rapport.
+_MARGE_BAIL_S = 120
+
+
 def clore(tenu: RunEnCours, outcome: str, note: Optional[str] = None,
-          job_id=None) -> str:
+          job_id=None, patience_s: int = 0, file=None) -> str:
     """`run_finish` — rend « ok » ou « refusé : <le dire du serveur> ».
 
     Ne lève JAMAIS : un run_finish refusé ne fait pas échouer un travail que la
@@ -115,8 +167,9 @@ def clore(tenu: RunEnCours, outcome: str, note: Optional[str] = None,
     if tenu.mcp is None or not tenu.run_id:
         return "aucun run ouvert"
     try:
-        tenu.mcp.outil("run_finish", {"run_id": tenu.run_id, "outcome": outcome,
-                                      "note": note})
+        avec_patience(lambda: tenu.mcp.outil("run_finish", {
+            "run_id": tenu.run_id, "outcome": outcome, "note": note}),
+            patience_s=patience_s, file=file, job_id=job_id, quoi="run_finish")
         return "ok"
     except Exception as e:  # noqa: BLE001 — cf. docstring
         logger.warning("job %s : run_finish refusé (%s)", job_id, e)
@@ -263,7 +316,7 @@ def _fin_du_tour(defaut: dict) -> Optional[str]:
 
 
 def rendre(file, job_id, ok: bool, error: Optional[str], run_id: Optional[str],
-           result: Optional[dict], note) -> Optional[dict]:
+           result: Optional[dict], note, patience_s: int = 0) -> Optional[dict]:
     """`complete` — et ce qu'on fait quand la file ne prend pas la conclusion.
 
     Le travail a CONCLU : son run est clos avec sa vraie issue, et `resultat` est
@@ -278,6 +331,9 @@ def rendre(file, job_id, ok: bool, error: Optional[str], run_id: Optional[str],
     - réponse perdue (transport, 5xx) : la conclusion a pu être prise ; renvoyée
       TELLE QUELLE, deux fois au plus (2 s puis 4 s). Un 404 ensuite ne prouve
       pas qu'elle l'a été : il se dit non rendu, avec ce doute ;
+    - un 429 (limite de débit : rien n'a été servi) se rejoue pendant `patience_s`
+      secondes au plus (`avec_patience`, bail prolongé) — 0 par défaut ; un travail de
+      recette, jamais rejoué, en donne une pour que son reçu ne se perde pas ;
     - tout autre refus — un 400 de contrat, un 404 d'emblée — ne se rejoue pas.
 
     Quatre envois au plus. Ne lève pas sur un refus de la file : chacun s'écrit
@@ -287,7 +343,11 @@ def rendre(file, job_id, ok: bool, error: Optional[str], run_id: Optional[str],
     while True:
         envoi += 1
         try:
-            return file.complete(job_id, ok=ok, error=error, run_id=run_id, result=charge)
+            return avec_patience(
+                lambda: file.complete(job_id, ok=ok, error=error, run_id=run_id,
+                                      result=charge),
+                patience_s=patience_s, file=file, job_id=job_id, note=note,
+                quoi="complete")
         except BackendError as e:
             code = getattr(e, "code", None)
             note("conclusion_refusee", essai=envoi, status=e.status, code=code, erreur=str(e))
@@ -376,7 +436,7 @@ def motif_d_echec(e: BaseException) -> str:
 
 
 def en_echec(journal_, tenu: RunEnCours, job: dict, file,
-             e: BaseException, modele_demande: str) -> None:
+             e: BaseException, modele_demande: str, patience_s: int = 0) -> None:
     """Ce qu'un travail MORT doit encore faire : clore son run en `failed` (ce
     qui libère la ligne qu'il tenait), le dire au journal (`resultat`), et rendre
     le travail à sa file en échec.
@@ -388,7 +448,7 @@ def en_echec(journal_, tenu: RunEnCours, job: dict, file,
     motif = motif_d_echec(e)
     oublies = clore_ceux_de_l_agent(tenu, "failed", job_id=job.get("id"))
     cloture = clore(tenu, "failed", note=f"travail interrompu — {motif}"[:_NOTE_MAX],
-                    job_id=job.get("id"))
+                    job_id=job.get("id"), patience_s=patience_s, file=file)
     if journal_ is not None:
         journal_.ecrire("resultat", outcome="failed", run_id=tenu.run_id,
                         run_finish=cloture, runs_de_l_agent_clos=oublies,
@@ -409,9 +469,14 @@ def en_echec(journal_, tenu: RunEnCours, job: dict, file,
         # les déroulés qui partent en vrille, c'est-à-dire les plus chers.
         # `run` les accroche à l'exception (`usage_partiel`) précisément pour
         # qu'ils survivent à la pile.
-        file.complete(job["id"], ok=False, error=motif[:_NOTE_MAX],
-                      run_id=tenu.run_id,
-                      result=resultat_partiel(e, modele_demande))
+        #
+        # `patience_s` (un travail de RECETTE, jamais rejoué) : un 429 se rejoue au
+        # lieu de laisser le travail sous bail jusqu'à son expiration.
+        avec_patience(lambda: file.complete(job["id"], ok=False, error=motif[:_NOTE_MAX],
+                                            run_id=tenu.run_id,
+                                            result=resultat_partiel(e, modele_demande)),
+                      patience_s=patience_s, file=file, job_id=job.get("id"),
+                      quoi="complete")
     except BackendError as e2:
         # Bail déjà perdu (re-claimé ailleurs) : le job ne nous appartient plus,
         # on n'insiste pas.

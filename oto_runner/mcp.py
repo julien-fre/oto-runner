@@ -238,6 +238,30 @@ def _bac_occupe(d) -> Optional[int]:
     return max(_PAUSE_BAC_MIN, min(delai, _PAUSE_BAC_MAX))
 
 
+class McpTropDeRequetes(RuntimeError):
+    """Le serveur MCP a répondu HTTP 429 (limite de débit) : la requête n'a PAS été
+    servie. Levée par les appels DIRECTS (`outil` : run_start, run_finish…) et par
+    l'ouverture de session — jamais dans la boucle d'un modèle, qui garde son
+    comportement. `retry_after` : l'en-tête `Retry-After` en secondes, None s'il n'y
+    est pas (22/12/2026 : le travail 137367 a lu un 429 au corps vide comme un
+    `run_start` « sans run_id », et il est mort sur son unique tentative)."""
+
+    def __init__(self, message: str, retry_after: Optional[int] = None):
+        super().__init__(message)
+        self.status = 429
+        self.retry_after = retry_after
+
+
+def _retry_after(entetes) -> Optional[int]:
+    """`Retry-After` en secondes entières (≥ 0), None s'il manque ou n'est pas un
+    nombre (une date HTTP n'est pas lue : le recul borné de l'appelant s'applique)."""
+    try:
+        brut = (entetes or {}).get("Retry-After")
+        return max(0, int(float(brut))) if brut is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 class McpSession:
     """Une session MCP réutilisable — le transport d'outils de la boucle."""
 
@@ -257,6 +281,10 @@ class McpSession:
         # charge dans SON org, pas dans l'org maison du jeton)
         self.run_id = run_id
         self.session: Optional[str] = None
+        #: Le statut HTTP et le `Retry-After` de la DERNIÈRE réponse : `outil` et
+        #: `_ouvrir` y lisent un 429, que le corps (souvent vide) ne dit pas.
+        self.dernier_statut: Optional[int] = None
+        self.dernier_retry_after: Optional[int] = None
         self._n = 0
         self._props: Optional[dict] = None   # tool → propriétés d'entrée déclarées
         self._outils: Optional[list] = None  # le tools/list de la session, lu UNE fois
@@ -286,6 +314,9 @@ class McpSession:
             entetes["X-Oto-Org"] = str(self.org)
         r = post_with_deadline(self.url, json=corps, headers=entetes,
                                timeout=(_TIMEOUT[0], self._lire_s), wall_s=self._mur_s)
+        self.dernier_statut = getattr(r, "status_code", None)
+        self.dernier_retry_after = (_retry_after(getattr(r, "headers", None))
+                                    if self.dernier_statut == 429 else None)
         brut = _utf8(r)
         charge = "".join(l[5:].strip() for l in brut.splitlines()
                          if l.startswith("data:")) or brut
@@ -315,6 +346,11 @@ class McpSession:
             if self.session:
                 self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
                 return
+            if self.dernier_statut == 429:
+                # Limite de débit : rien n'a été servi. L'appelant décide (un travail
+                # de recette se REPORTE) ; insister ici ne ferait qu'ajouter du débit.
+                raise McpTropDeRequetes("initialize MCP → 429 (limite de débit)",
+                                        self.dernier_retry_after)
             _t.sleep(5 * (essai + 1))
         raise RuntimeError(
             "initialize MCP sans session id après 3 essais — backend indisponible ?")
@@ -601,8 +637,13 @@ class McpSession:
         return d
 
     def outil(self, name: str, arguments: Optional[dict] = None) -> dict:
-        """Appel direct hors boucle (run_start, run_finish…) — rend le payload."""
+        """Appel direct hors boucle (run_start, run_finish…) — rend le payload.
+        Un HTTP 429 LÈVE `McpTropDeRequetes` : son corps vide se lisait `{}`, un
+        succès sans contenu."""
         texte, is_error, images = self.call(name, arguments or {})
+        if self.dernier_statut == 429:
+            raise McpTropDeRequetes(f"{name} → 429 (limite de débit) : {texte[:200]}",
+                                    self.dernier_retry_after)
         if images:
             raise RuntimeError(f"{name} : {len(images)} image(s) rendue(s) à un appel "
                                "direct, qui ne lit que du JSON")

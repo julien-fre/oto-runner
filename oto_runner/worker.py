@@ -988,7 +988,11 @@ def _un_travail(backend: Backend, job: dict, provider, file=None) -> None:
         journal.erreur(j, e)
         conclusion.en_echec(j, tenu, job, file, e,
                             journal.modele_demande(job, provider)
-                            or _modele_courant(provider))
+                            or _modele_courant(provider),
+                            # Une recette n'est jamais rejouée : son échec rendu en
+                            # 429 se rejoue au lieu d'attendre l'expiration du bail.
+                            patience_s=(recette.PATIENCE_RAPPORT_S
+                                        if recette.est_recette(job) else 0))
         logger.exception("job %s en échec — journal : %s", job.get("id"),
                          journal.relu(j.chemin))
     finally:
