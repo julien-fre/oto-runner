@@ -33,11 +33,19 @@ import requests  # noqa: F401 — la forme des kwargs
 
 from .agent_runtime import serialize
 from .contenu_outil import Image, lire
-from .deadline import delete_with_deadline, post_with_deadline
-from .debit import refus_du_proxy, sous_le_debit
+from .deadline import delete_with_deadline, post_with_deadline as _post_brut
+from .debit import sous_le_debit
 from .descriptions import borne as _borne, reglage as _reglage_descriptions
 
 logger = logging.getLogger("oto_runner")
+
+
+def post_with_deadline(url: str, **kw):
+    """Le POST du transport MCP. Un 429 du proxy (limite de débit par IP, partagée par
+    la box ; corps vide, rien de servi) s'attend et se rejoue ici (`debit.py`,
+    22/12/2026) : il se lisait `{}`, un résultat d'outil vide rendu au modèle. Au-delà
+    de la patience, la réponse 429 remonte telle quelle."""
+    return sous_le_debit("MCP", lambda: _post_brut(url, **kw))
 
 _TIMEOUT = (10, 180)
 #: Le mur d'un appel ordinaire (et de l'initialize, du tools/list).
@@ -285,14 +293,8 @@ class McpSession:
             # vérifie l'appartenance ; il ne le lit qu'à l'initialize — les appels
             # portent déjà leur org en `_org`, c'est elle qui fait foi ensuite.
             entetes["X-Oto-Org"] = str(self.org)
-        r = sous_le_debit(f"MCP {corps.get('method')}", lambda: post_with_deadline(
-            self.url, json=corps, headers=entetes,
-            timeout=(_TIMEOUT[0], self._lire_s), wall_s=self._mur_s))
-        if refus_du_proxy(r):
-            # Le proxy limite encore le débit après l'attente : rien n'a été servi. Le
-            # corps vide se lisait `{}`, un résultat d'outil muet rendu au modèle.
-            raise RuntimeError(f"MCP {corps.get('method')} : limite de débit du proxy "
-                               "(429) toujours atteinte après l'attente")
+        r = post_with_deadline(self.url, json=corps, headers=entetes,
+                               timeout=(_TIMEOUT[0], self._lire_s), wall_s=self._mur_s)
         brut = _utf8(r)
         charge = "".join(l[5:].strip() for l in brut.splitlines()
                          if l.startswith("data:")) or brut

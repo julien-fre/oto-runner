@@ -114,7 +114,7 @@ def _client_mcp(monkeypatch, reponses):
     def faux(url, **kw):
         vu.append(kw["json"].get("method"))
         return reponses.pop(0)
-    monkeypatch.setattr(mcp_mod, "post_with_deadline", faux)
+    monkeypatch.setattr(mcp_mod, "_post_brut", faux)
     c = mcp_mod.McpSession.__new__(mcp_mod.McpSession)
     c.url, c.token, c.session, c.org = "https://x/mcp", "t", None, None
     c._mur_s, c._lire_s = mcp_mod.MUR_APPEL_S, 30
@@ -128,7 +128,7 @@ def test_le_client_mcp_attend_le_proxy(monkeypatch, dodo):
     assert vu == ["tools/call", "tools/call"] and dodo == [5]
 
 
-def test_le_client_mcp_ne_rend_pas_un_resultat_vide_au_modele(monkeypatch, dodo):
-    c, _ = _client_mcp(monkeypatch, [_proxy() for _ in range(50)])
-    with pytest.raises(RuntimeError, match="limite de débit"):
-        c._post({"method": "tools/call", "id": 1})
+def test_au_dela_de_la_patience_le_429_remonte_au_client_mcp(monkeypatch, dodo):
+    c, vu = _client_mcp(monkeypatch, [_proxy() for _ in range(50)])
+    c._post({"method": "tools/call", "id": 1})
+    assert 60 < sum(dodo) <= debit.PATIENCE_S and len(vu) == len(dodo) + 1
