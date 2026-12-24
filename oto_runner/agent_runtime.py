@@ -196,6 +196,10 @@ class AgentSpec:
     # Les hôtes OpenRouter épinglés par le catalogue pour ce modèle (oto-backend
     # `runner_models.Modele.providers`). Vide = aucun : le fournisseur route seul.
     providers: tuple = ()
+    # Les règles de routage OpenRouter du modèle (oto-backend `runner_models.routage`) :
+    # hébergeurs admis, quantification, prix maximum, non-conservation. Posées, elles
+    # remplacent `providers`. `None` = un backend d'avant, ou une autre famille.
+    routing: Optional[dict] = None
     # Le MODÈLE de ce déroulé, déclaré par l'agent qui l'a demandé (oto-backend
     # #939 : le travail porte `payload.model`). `None` = celui du worker, pris
     # dans son environnement — le comportement d'avant, et celui de tout agent
@@ -520,7 +524,9 @@ def _run(spec: AgentSpec, transport: ToolTransport, provider, compte: dict,
                                  **({"workspace": workspace} if workspace else {}),
                                  # Les hôtes épinglés : transmis seulement s'il y en a,
                                  # pour que les autres voies gardent leur signature.
-                                 **({"providers": spec.providers} if spec.providers else {}))
+                                 **({"providers": spec.providers} if spec.providers else {}),
+                                 **({"routing": spec.routing, "session": spec.label}
+                                    if spec.routing else {}))
         duree_tour_ms = int((time.monotonic() - debut_tour) * 1000)
         n_tours += 1
         non_mesures = compteur.ajouter(turn.usage)

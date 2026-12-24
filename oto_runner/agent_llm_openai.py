@@ -325,6 +325,26 @@ def depot() -> str:
 # Un zéro compte tout l'entrée au plein tarif d'entrée : un tour jamais sous son coût.
 _CACHE_ABSENT_VAUT_ZERO = frozenset({"mistral", "openrouter"})
 
+#: Les règles de routage qu'un travail peut porter, et leur type. Toute autre clé est
+#: REFUSÉE : ignorée, une règle inconnue laisserait partir un appel qu'elle interdit.
+_REGLES_DE_ROUTAGE = {"only": list, "quantizations": list, "max_price": dict, "zdr": bool}
+
+
+def regles_de_routage(routing: dict) -> dict:
+    """Les règles d'un travail (`payload.routing`), vérifiées. Lève `LlmUnavailable` sur
+    une clé inconnue, un type inattendu ou une valeur vide : le tour ne part pas."""
+    if not isinstance(routing, dict):
+        raise LlmUnavailable(f"règles de routage illisibles ({routing!r}) : le travail "
+                             "n'est pas exécuté.")
+    for cle, valeur in routing.items():
+        attendu = _REGLES_DE_ROUTAGE.get(cle)
+        if attendu is None or not isinstance(valeur, attendu) or not valeur:
+            raise LlmUnavailable(
+                f"règle de routage `{cle}` inconnue ou invalide ({valeur!r}) : le travail "
+                "n'est pas exécuté. Ce worker est peut-être plus ancien que le catalogue.")
+    return dict(routing)
+
+
 #: Le dépôt dont l'hôte ROUTE vers des hôtes tiers (OpenRouter) : lui seul reçoit le
 #: corps `provider` (hôtes épinglés, sans collecte de données) et `reasoning`.
 _DEPOT_ROUTEUR = "openrouter"
@@ -418,7 +438,9 @@ def complete(*, system: str, messages: list, tools: list[dict],
              max_output_tokens: Optional[int] = None,
              on_event: Optional[Callable[[str, dict], None]] = None,
              workspace: Optional[str] = None,
-             providers: Optional[tuple] = None) -> Turn:
+             providers: Optional[tuple] = None,
+             routing: Optional[dict] = None,
+             session: Optional[str] = None) -> Turn:
     """UN tour de modèle — synchrone, le worker a le droit d'attendre.
 
     Le `system` passe en premier message (la convention OpenAI) ; `messages` est
@@ -436,11 +458,12 @@ def complete(*, system: str, messages: list, tools: list[dict],
             "worker sert la voie Chat Completions, qui n'en a pas l'usage : il n'est pas "
             "exécuté.")
     routeur = depot() == _DEPOT_ROUTEUR
-    if providers and not routeur:
-        # Des hôtes épinglés n'ont de sens que chez un routeur : les recevoir ailleurs,
-        # c'est un travail mal routé — refusé en le nommant, comme le workspace.
+    if (providers or routing) and not routeur:
+        # Des hôtes ou des règles de routage n'ont de sens que chez un routeur : les
+        # recevoir ailleurs, c'est un travail mal routé — refusé en le nommant, comme le
+        # workspace.
         raise LlmUnavailable(
-            "ce travail épingle des hôtes OpenRouter (`providers`), et ce worker ne parle "
+            "ce travail route par OpenRouter (`providers` ou `routing`), et ce worker ne parle "
             "pas à OpenRouter : il n'est pas exécuté.")
     nom = modele or model()
     # Calculé UNE fois : il part au fournisseur ET au journal, porté par le tour.
@@ -487,7 +510,16 @@ def complete(*, system: str, messages: list, tools: list[dict],
         # eux reste permis. `require_parameters` écarte un hôte qui ignorerait les outils
         # ou le raisonnement demandés.
         routage: dict = {"data_collection": "deny", "require_parameters": True}
-        if providers:
+        if routing:
+            # Les RÈGLES du catalogue l'emportent sur la liste ordonnée, que le backend ne
+            # joint plus que pour les workers d'avant. Sans `order` : OpenRouter répartit
+            # selon le prix, les 429 et les pannes, et garde un run sur le même hôte.
+            routage.update(regles_de_routage(routing), allow_fallbacks=True)
+            if session:
+                # Colle les tours d'un travail au même hôte dès le premier : son cache
+                # relu coûte une fraction de l'entrée.
+                corps["session_id"] = session[:256]
+        elif providers:
             routage.update(order=list(providers), only=list(providers),
                            allow_fallbacks=True)
         corps["provider"] = routage

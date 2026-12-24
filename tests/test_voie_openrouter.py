@@ -62,6 +62,49 @@ def test_sans_hotes_epingles_la_collecte_reste_refusee(monkeypatch):
     assert vu["provider"] == {"data_collection": "deny", "require_parameters": True}
 
 
+_REGLES = {"only": ["deepinfra", "parasail"], "quantizations": ["fp8", "fp16"],
+           "max_price": {"prompt": 0.35, "completion": 1.3}, "zdr": True}
+
+
+def test_les_regles_partent_sans_ordre_et_remplacent_la_liste(monkeypatch):
+    vu, _ = _corps(monkeypatch, routing=_REGLES, providers=("deepinfra/fp8",),
+                   session="job:7")
+    assert vu["provider"] == {**_REGLES, "allow_fallbacks": True,
+                              "data_collection": "deny", "require_parameters": True}
+    assert vu["session_id"] == "job:7"
+
+
+def test_sans_regles_aucune_session_ne_part(monkeypatch):
+    vu, _ = _corps(monkeypatch, providers=("deepinfra/fp8",), session="job:7")
+    assert "session_id" not in vu
+
+
+@pytest.mark.parametrize("fautive", [
+    {"order": ["deepseek"]}, {"data_collection": "allow"}, {"only": []},
+    {"only": "deepinfra"}, {"zdr": False}, {"max_price": 3}])
+def test_une_regle_inconnue_ou_invalide_arrete_le_tour(monkeypatch, fautive):
+    with pytest.raises(P.LlmUnavailable, match="règle de routage"):
+        _corps(monkeypatch, routing={**_REGLES, **fautive})
+
+
+def test_des_regles_hors_openrouter_sont_refusees(monkeypatch):
+    with pytest.raises(P.LlmUnavailable, match="OpenRouter"):
+        _corps(monkeypatch, base="https://api.mistral.ai/v1", routing=_REGLES)
+
+
+def test_des_regles_illisibles_arretent_le_tour(monkeypatch):
+    with pytest.raises(P.LlmUnavailable, match="illisibles"):
+        _corps(monkeypatch, routing=["deepinfra"])
+
+
+def test_le_travail_porte_ses_regles_jusqu_a_l_appel():
+    charge = {"model": "deepseek/deepseek-v4-pro", "model_family": "openrouter",
+              "instruction": "x"}
+    assert W._spec_du_job({"id": 7, "payload": {**charge, "routing": _REGLES}}
+                              ).routing == _REGLES
+    assert W._spec_du_job({"id": 7, "payload": charge}).routing is None
+
+
 def test_le_raisonnement_part_sous_reasoning(monkeypatch):
     vu, _ = _corps(monkeypatch, effort="medium", max_output_tokens=16000)
     assert vu["reasoning"] == {"effort": "medium"} and "reasoning_effort" not in vu

@@ -149,6 +149,9 @@ def _spec_du_job(job: dict) -> AgentSpec:
         # des chaînes non vides seulement, dans l'ordre reçu.
         providers=tuple(str(x).strip() for x in (p.get("providers") or [])
                         if isinstance(x, str) and x.strip()),
+        # Les règles de routage du catalogue, telles quelles : la voie les vérifie et
+        # refuse ce qu'elle ne connaît pas (`agent_llm_openai.regles_de_routage`).
+        routing=p.get("routing") or None,
         label=f"job:{job.get('id')}")
 
 
