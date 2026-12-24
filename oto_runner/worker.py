@@ -244,6 +244,13 @@ def _rapporter(quoi: str, tour: int, envoyer) -> None:
             envoyer()
             return
         except BackendError as e:
+            if e.status == 429 and not e.code:
+                # Le proxy limite encore le débit après l'attente du transport
+                # (`debit.py`) : ce n'est PAS un refus du budget (22/12/2026 : un agent
+                # mort au tour 25 lisait « sortirait du budget »).
+                raise RuntimeError(
+                    f"{quoi} du tour {tour} impossible ({e}) : limite de débit du proxy "
+                    "toujours atteinte après l'attente, le déroulé s'arrête") from e
             if (e.status is not None and 400 <= e.status < 500) or essai == 2:
                 raise RuntimeError(
                     f"{quoi} du tour {tour} refusé ({e}) : le déroulé s'arrête, l'appel "
@@ -822,7 +829,9 @@ def _traiter(backend: Backend, job: dict, provider,
                                       token=jeton)
                 break
             except BackendError as e:
-                if essai == 2:
+                if essai == 2 or (e.status == 429 and not e.code):
+                    # Un 429 du proxy a déjà été attendu au transport (`debit.py`) :
+                    # le rejouer ici empilerait les attentes contre le bail.
                     raise
                 logger.warning("thread_append %s (essai %s) : %s", run_id, essai + 1, e)
                 time.sleep(2 * (essai + 1))
