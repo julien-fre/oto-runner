@@ -516,7 +516,7 @@ def complete(*, system: str, messages: list, tools: list[dict],
             # selon le prix, les 429 et les pannes, et garde un run sur le même hôte.
             routage.update(regles_de_routage(routing), allow_fallbacks=True)
             if session:
-                # Colle les tours d'un travail au même hôte dès le premier : son cache
+                # Colle les tours d'un run au même hôte dès le premier : son cache
                 # relu coûte une fraction de l'entrée.
                 corps["session_id"] = session[:256]
         elif providers:

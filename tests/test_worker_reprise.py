@@ -73,7 +73,7 @@ def _run_stub(monkeypatch, resultat_prompt):
     vu = {}
 
     def faux_run(spec, transport, provider, prompt=None, history=None, on_turn=None, **_):
-        vu.update(prompt=prompt, history=list(history or []))
+        vu.update(prompt=prompt, history=list(history or []), session=spec.session)
         from oto_runner.agent_runtime import AgentResult
         return AgentResult(reply="fini", stopped="end_turn")
 
@@ -88,6 +88,7 @@ def test_un_start_vierge_ouvre_son_run(monkeypatch):
     W._traiter(b, _job("start"), provider=None)
     assert ("bind_run", "r-NEUF") in b.appels, "le start vierge ouvre et lie son run"
     assert vu["prompt"] == "Vas-y." and vu["history"] == []
+    assert vu["session"] == "r-NEUF"
 
 
 def test_un_start_reclaime_apres_mort_reprend_son_fil(monkeypatch):
@@ -104,6 +105,7 @@ def test_un_start_reclaime_apres_mort_reprend_son_fil(monkeypatch):
     assert ("thread_read", "r-SURVIVANT") in b.appels, "le fil est rechargé"
     assert not any(a[0] == "bind_run" for a in b.appels), "jamais un run neuf"
     assert vu["prompt"] is None, "reprise PURE — rien à rejouer"
+    assert vu["session"] == "r-SURVIVANT", "la reprise reste chez l'hébergeur du run"
     assert len(vu["history"]) == 3, "l'historique EST le fil du run survivant " \
         "(un fil finissant par user/tool passe INTÉGRAL — la troncature ne " \
         "vise que le tour assistant orphelin, cf. test dédié)"

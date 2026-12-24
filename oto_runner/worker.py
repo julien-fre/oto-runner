@@ -24,6 +24,7 @@ import os
 import random
 import signal
 import time
+from dataclasses import replace
 from typing import Optional
 
 from . import agent_runtime, conclusion, journal, recette
@@ -820,7 +821,7 @@ def _traiter(backend: Backend, job: dict, provider,
              fil_transporte=len(historique))
 
     mcp.run_id = run_id
-    spec = _spec_du_job(job)
+    spec = replace(_spec_du_job(job), session=run_id)
 
     def apposer(role: str, neutre: dict, brut: dict) -> None:
         # L'appose du fil EST la persistance : elle mérite des rejeux avant de

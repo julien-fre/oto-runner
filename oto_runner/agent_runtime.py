@@ -200,6 +200,9 @@ class AgentSpec:
     # hébergeurs admis, quantification, prix maximum, non-conservation. Posées, elles
     # remplacent `providers`. `None` = un backend d'avant, ou une autre famille.
     routing: Optional[dict] = None
+    # Le RUN servi : avec des règles de routage, il garde ses tours chez le même hébergeur,
+    # reprises (`continue`) comprises — un travail neuf à chaque reprise ne le pourrait pas.
+    session: Optional[str] = None
     # Le MODÈLE de ce déroulé, déclaré par l'agent qui l'a demandé (oto-backend
     # #939 : le travail porte `payload.model`). `None` = celui du worker, pris
     # dans son environnement — le comportement d'avant, et celui de tout agent
@@ -525,7 +528,7 @@ def _run(spec: AgentSpec, transport: ToolTransport, provider, compte: dict,
                                  # Les hôtes épinglés : transmis seulement s'il y en a,
                                  # pour que les autres voies gardent leur signature.
                                  **({"providers": spec.providers} if spec.providers else {}),
-                                 **({"routing": spec.routing, "session": spec.label}
+                                 **({"routing": spec.routing, "session": spec.session}
                                     if spec.routing else {}))
         duree_tour_ms = int((time.monotonic() - debut_tour) * 1000)
         n_tours += 1
