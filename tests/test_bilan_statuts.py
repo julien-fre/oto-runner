@@ -14,6 +14,7 @@ mènent au travail, donc au journal JSONL que le worker a écrit pour lui.
 from __future__ import annotations
 
 import logging
+import os
 
 import pytest
 
@@ -312,6 +313,47 @@ def test_quand_tous_les_journaux_sont_relus_l_ordonnanceur_ne_crie_pas(monkeypat
         bilan, _ = _flotte_avec_bilan_capture(monkeypatch,
                                               _BackendAvecRun(counts=[10, 10, 10, 0, 0]))
     assert bilan.journaux_absents == 0
+    assert not [r for r in caplog.records if "SANS JOURNAL" in r.getMessage()]
+
+
+def test_un_journal_reste_a_l_ancien_emplacement_est_relu(monkeypatch, tmp_path, caplog):
+    """Le dossier est réglé ailleurs, les journaux d'avant restent sous `passages/` :
+    les deux se relisent, chacun nommé à son vrai chemin."""
+    monkeypatch.chdir(tmp_path)
+    neuf = tmp_path / "ailleurs"
+    monkeypatch.setenv("OTO_RUNNER_PASSAGES_DIR", str(neuf))
+    journal.Journal(journal.chemin("flotte-demo", 1)).ecrire("fin")
+    ancien = journal.chemin("flotte-demo", 2, racine=str(tmp_path / "passages"))
+    journal.Journal(ancien).ecrire("fin")
+    with caplog.at_level(logging.INFO):
+        _, vus = _flotte_avec_bilan_capture(monkeypatch,
+                                            _BackendAvecRun(counts=[10, 10, 10, 10, 0, 0]))
+    assert vus["conclus"][1]["journal"] == str(neuf / "flotte-demo" / "1.jsonl")
+    assert vus["conclus"][2]["journal"] == ancien
+    absent = next(r.getMessage() for r in caplog.records
+                  if r.getMessage().startswith("job 3 conclu"))
+    assert "SANS JOURNAL RELU" in absent
+    assert str(neuf / "flotte-demo" / "3.jsonl") in absent
+    assert str(tmp_path / "passages" / "flotte-demo" / "3.jsonl") in absent
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="ce compte lit tout")
+def test_un_journal_ferme_a_ce_compte_se_dit_illisible_jamais_absent(monkeypatch, caplog):
+    for jid in range(1, 8):
+        journal.Journal(journal.chemin("flotte-demo", jid)).ecrire("fin")
+    ferme = os.path.dirname(journal.chemin("flotte-demo", 1))
+    os.chmod(ferme, 0)
+    try:
+        with caplog.at_level(logging.INFO):
+            bilan, vus = _flotte_avec_bilan_capture(
+                monkeypatch, _BackendAvecRun(counts=[10, 10, 10, 0, 0]))
+    finally:
+        os.chmod(ferme, 0o700)
+    assert bilan.journaux_absents == 0
+    assert bilan.journaux_illisibles == len(vus["conclus"]) > 0
+    dit = next(r.getMessage() for r in caplog.records
+               if r.getMessage().startswith("job 1 conclu"))
+    assert "JOURNAL ILLISIBLE" in dit and "1.jsonl" in dit
     assert not [r for r in caplog.records if "SANS JOURNAL" in r.getMessage()]
 
 

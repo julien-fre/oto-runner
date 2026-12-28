@@ -21,6 +21,7 @@ Ce que ces tests figent :
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -79,6 +80,20 @@ def test_l_unite_reprend_la_campagne_declaree_hors_d_elle():
                      _unite_de_l_ordonnanceur()), (
         "l'unité doit recevoir l'identifiant : une commande qui déclare ouvre "
         "une campagne neuve à chaque relance")
+
+
+@pytest.mark.parametrize("regle, attendu", [
+    (None, "/opt/oto-runner/passages"), ("/srv/journaux", "/srv/journaux")])
+def test_l_unite_recoit_le_dossier_des_journaux(monkeypatch, regle, attendu):
+    """L'ordonnanceur relit les journaux que les agents écrivent : même réglage."""
+    m = re.search(r'--setenv=(OTO_RUNNER_PASSAGES_DIR="[^"]*")', _unite_de_l_ordonnanceur())
+    assert m, "l'unité ne reçoit pas le dossier des journaux"
+    monkeypatch.delenv("OTO_RUNNER_PASSAGES_DIR", raising=False)
+    if regle:
+        monkeypatch.setenv("OTO_RUNNER_PASSAGES_DIR", regle)
+    dit = subprocess.run(["bash", "-uc", f"RACINE=/opt/oto-runner; printf %s {m.group(1)}"],
+                         capture_output=True, text=True, check=True).stdout
+    assert dit == f"OTO_RUNNER_PASSAGES_DIR={attendu}"
 
 
 def _main(monkeypatch, argv, backend=None, run=None):

@@ -153,6 +153,9 @@ class FleetBilan:
     # n'existait nulle part — le worker tournait ailleurs, sur une autre version.
     # Un compte, et une conclusion en erreur, là où on lit le résultat.
     journaux_absents: int = 0
+    # À part : le journal EST là, et n'a pas pu être lu (droits, fichier abîmé). Le
+    # compter absent enverrait chercher un worker ailleurs.
+    journaux_illisibles: int = 0
 
 
 # ⚠️ Le code de sortie d'un ABANDON DÉFINITIF : ce qu'aucune relance ne corrigera
@@ -420,15 +423,21 @@ def run_fleet(spec: FleetSpec, backend: Backend, *,
                 # Le journal JSONL du travail — RELU avant d'être nommé, jamais
                 # supposé (cf. `journal.relire`). Absent d'ici : compté, dit en
                 # erreur, et `null` pour le bilan.
-                chemin = journal.chemin(spec.name, jid, job.get("attempts"))
+                chemin = None
                 niveau = logging.INFO if st == "done" else logging.WARNING
                 try:
-                    trace = f"journal complet : {journal.relu(chemin)}"
-                except journal.JournalIllisible as e:
+                    chemin, annonce = journal.retrouver(spec.name, jid,
+                                                        job.get("attempts"))
+                    trace = f"journal complet : {annonce}"
+                except journal.JournalAbsent as e:
                     bilan.journaux_absents += 1
-                    chemin, niveau = None, logging.ERROR
+                    niveau = logging.ERROR
                     trace = (f"SANS JOURNAL RELU ({e}) — le worker qui a servi ce "
                              "travail tourne ailleurs, ou sans journal")
+                except journal.JournalIllisible as e:
+                    bilan.journaux_illisibles += 1
+                    niveau = logging.ERROR
+                    trace = f"JOURNAL ILLISIBLE ({e})"
                 # Le `run_id` relie le travail au journal des appels de l'org
                 # (chaque refus d'écriture porte le sien) : c'est par lui que le
                 # bilan nomme le job — et son journal JSONL — derrière un refus.
@@ -575,11 +584,18 @@ def run_fleet(spec: FleetSpec, backend: Backend, *,
                                            sorted(bilan.arrets.items())))
                 if bilan.journaux_absents:
                     logger.error("⚠️ %d travail/travaux sur %d SANS JOURNAL RELU "
-                                 "depuis cet ordonnanceur (%s/<flotte>/<job>.<tentative>.jsonl) : "
+                                 "depuis cet ordonnanceur (cherchés dans %s, sous "
+                                 "<flotte>/<job>.<tentative>.jsonl) : "
                                  "leur déroulé ne se relit que là où leur worker "
                                  "tourne — s'il journalise.",
                                  bilan.journaux_absents, bilan.done + bilan.failed,
-                                 journal.dossier())
+                                 " et ".join(journal.dossiers_de_relecture()))
+                if bilan.journaux_illisibles:
+                    logger.error("⚠️ %d travail/travaux sur %d ont un JOURNAL "
+                                 "ILLISIBLE depuis cet ordonnanceur (cherchés dans "
+                                 "%s) : le détail est à la ligne de chaque travail.",
+                                 bilan.journaux_illisibles, bilan.done + bilan.failed,
+                                 " et ".join(journal.dossiers_de_relecture()))
                 if bilan.etat_muet:
                     logger.error("⚠️ ce passage a tourné EN AVEUGLE : %d geste(s) "
                                  "d'état n'ont pas pu être posés. Son avancement "

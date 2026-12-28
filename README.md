@@ -236,6 +236,10 @@ conserver en silence violerait le contrat ; le répertoire est vérifié au boot
 l'ordonnanceur relisent le fichier (il existe, n'est pas vide, sa dernière ligne
 se parse) avant d'écrire « journal complet : … » ; sinon l'ordonnanceur dit
 `SANS JOURNAL RELU`, en erreur, compte (`journaux_absents`) et conclut dessus.
+Un journal présent mais fermé à son compte, ou abîmé, se dit `JOURNAL ILLISIBLE`
+(`journaux_illisibles`), jamais absent. L'ordonnanceur cherche dans
+`OTO_RUNNER_PASSAGES_DIR` (à poser dans `.env.fleet`, à la même valeur que pour les
+workers), puis dans `passages/`, l'emplacement d'avant.
 Le journal est écrit **là où le worker tourne** : quand les workers sont sur une
 autre machine que l'ordonnanceur, c'est là qu'il se lit — et c'est précisément
 ce que « sans journal relu » signale.

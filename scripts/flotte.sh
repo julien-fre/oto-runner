@@ -495,11 +495,16 @@ PYCRAN
   # fait reprendre SA campagne) et distinct d'une unité à l'autre. Il suit
   # `$FLOTTE`, le nom réellement posé par `--unit` ; un test tient les deux
   # ensemble. Sans lui, l'ordonnanceur refuse de démarrer.
+  #
+  # LE DOSSIER DES JOURNAUX : l'ordonnanceur relit ce que les agents écrivent, donc
+  # sous le même réglage qu'eux. Il se pose dans `.env.fleet` (chargé plus haut) ;
+  # sans lui, `$RACINE/passages`.
   systemd-run --unit="$FLOTTE" --property=EnvironmentFile="$RACINE/.env" \
     --property=Restart=on-failure --property=RestartSec=10min \
     --property=StartLimitIntervalSec=6h --property=StartLimitBurst=6 \
     --property=RestartPreventExitStatus=3 \
     --setenv=OTO_FLEET_HOLDER="$(hostname)/$FLOTTE" \
+    --setenv=OTO_RUNNER_PASSAGES_DIR="${OTO_RUNNER_PASSAGES_DIR:-$RACINE/passages}" \
     --working-directory="$RACINE" "$PY" -m oto_runner.fleet "$yaml" "#$_fid" >/dev/null || {
       echo "ABANDON : flotte non lancée — je retire la garde que je venais d'armer."
       echo "   la campagne #$_fid reste déclarée, sans rien d'enfilé."

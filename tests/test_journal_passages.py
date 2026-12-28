@@ -315,6 +315,35 @@ def test_un_repertoire_non_inscriptible_refuse_AU_BOOT(monkeypatch, tmp_path):
         verrouille.chmod(0o700)
 
 
+def test_on_relit_le_dossier_declare_puis_l_emplacement_d_avant(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OTO_RUNNER_PASSAGES_DIR", str(tmp_path / "ailleurs"))
+    assert journal.dossiers_de_relecture() == [
+        str(tmp_path / "ailleurs"), str(tmp_path / "passages")]
+    monkeypatch.setenv("OTO_RUNNER_PASSAGES_DIR", str(tmp_path / "passages"))
+    assert journal.dossiers_de_relecture() == [str(tmp_path / "passages")], \
+        "le même dossier, écrit autrement, ne se cherche qu'une fois"
+    monkeypatch.delenv("OTO_RUNNER_PASSAGES_DIR")
+    assert journal.dossiers_de_relecture() == ["passages"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="ce compte lit tout")
+def test_un_journal_illisible_a_un_endroit_et_absent_de_l_autre_n_est_pas_absent(
+        monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OTO_RUNNER_PASSAGES_DIR", str(tmp_path / "ailleurs"))
+    j = journal.Journal(journal.chemin("f", 3, 1))
+    j.ecrire("fin")
+    os.chmod(j.chemin, 0)
+    with pytest.raises(journal.JournalIllisible) as e:
+        journal.retrouver("f", 3, 1)
+    assert not isinstance(e.value, journal.JournalAbsent)
+    assert j.chemin in str(e.value)
+    assert str(tmp_path / "passages" / "f" / "3.1.jsonl") in str(e.value)
+    with pytest.raises(journal.JournalAbsent):
+        journal.retrouver("f", 4, 1)
+
+
 # ── Le chemin Conversations : la requête et la réponse, entières ─────────────
 
 def test_le_chemin_conversations_journalise_la_requete_et_les_outputs_bruts(monkeypatch):

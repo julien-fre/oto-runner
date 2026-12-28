@@ -60,13 +60,25 @@ def dossier() -> str:
     return os.environ.get(_ENV_DIR) or _DEFAUT
 
 
+def dossiers_de_relecture() -> list[str]:
+    """Où RELIRE un journal écrit par un worker : le dossier déclaré, puis
+    l'emplacement d'avant (`passages`, relatif au répertoire courant) tant que des
+    journaux y restent. Un seul dossier quand les deux n'en font qu'un.
+
+    Pour retirer l'ancien emplacement : rendre `[dossier()]`."""
+    ancien = os.path.abspath(_DEFAUT)
+    if ancien == os.path.abspath(dossier()):
+        return [dossier()]
+    return [dossier(), ancien]
+
+
 def nom_de_flotte(label) -> str:
     """Le tag de flotte, rendu sûr pour un nom de répertoire — jamais un chemin."""
     propre = _SUR.sub("_", str(label or "")).strip("._")
     return propre or _HORS_FLOTTE
 
 
-def chemin(label, job_id, tentative=None) -> str:
+def chemin(label, job_id, tentative=None, racine: Optional[str] = None) -> str:
     """Où se trouve (ou se trouvera) le journal de la tentative `tentative` du
     travail `job_id` de la flotte `label`. La même fonction sert au worker, qui
     écrit, et à l'ordonnanceur, qui pointe : un seul endroit décide de la convention.
@@ -76,9 +88,11 @@ def chemin(label, job_id, tentative=None) -> str:
     s'ajoutait à celui de la première sur la même machine, et rien ne disait où
     l'une finissait et où l'autre commençait. `tentative` est le compteur que le
     serveur rend à la réservation (`attempts`). Sans tentative — le mode direct,
-    qui ne reprend jamais un travail — le nom reste `<job_id>.jsonl`."""
+    qui ne reprend jamais un travail — le nom reste `<job_id>.jsonl`.
+
+    `racine` : le dossier où chercher, sinon le dossier déclaré."""
     nom = f"{job_id}.jsonl" if tentative is None else f"{job_id}.{int(tentative)}.jsonl"
-    return os.path.join(dossier(), nom_de_flotte(label), nom)
+    return os.path.join(racine or dossier(), nom_de_flotte(label), nom)
 
 
 def preparer() -> str:
@@ -99,6 +113,11 @@ class JournalIllisible(RuntimeError):
     chemin : c'est ce qu'on cherche quand on lit cette erreur."""
 
 
+class JournalAbsent(JournalIllisible):
+    """Aucun fichier à ce chemin. À part : un journal que ce compte n'a pas le droit
+    de lire n'est PAS absent, et le dire absent enverrait chercher ailleurs."""
+
+
 def relire(chemin: str) -> tuple[int, str]:
     """Le journal EST-il là ? Il existe, il n'est pas vide, sa dernière ligne se
     parse. Rend (nombre d'événements, type du dernier). Sinon LÈVE.
@@ -109,10 +128,15 @@ def relire(chemin: str) -> tuple[int, str]:
     version, sur une autre machine : aucun fichier n'existait. Un instrument qui
     dit « journal complet » sans fichier est pire que pas d'instrument — c'est
     exactement le défaut que ce journal existe pour éliminer."""
-    if not os.path.isfile(chemin):
-        raise JournalIllisible(f"aucun journal à {chemin}")
-    with open(chemin, "rb") as f:
-        lignes = [l for l in f.read().splitlines() if l.strip()]
+    # `open` directement, jamais `isfile` d'abord : `isfile` rend faux aussi quand le
+    # dossier est fermé à ce compte, et un journal présent se dirait absent.
+    try:
+        with open(chemin, "rb") as f:
+            lignes = [l for l in f.read().splitlines() if l.strip()]
+    except (FileNotFoundError, NotADirectoryError) as e:
+        raise JournalAbsent(f"aucun journal à {chemin}") from e
+    except OSError as e:
+        raise JournalIllisible(f"journal illisible à {chemin} : {e.strerror}") from e
     if not lignes:
         raise JournalIllisible(f"journal vide : {chemin}")
     try:
@@ -129,6 +153,23 @@ def relu(chemin: str) -> str:
     flotte ou de worker APRÈS relecture. Lève comme `relire`."""
     n, dernier = relire(chemin)
     return f"{chemin} ({n} événement{'s' if n > 1 else ''}, dernier : {dernier})"
+
+
+def retrouver(label, job_id, tentative=None) -> tuple[str, str]:
+    """Le journal d'un travail, cherché dans chaque dossier de relecture. Rend (son
+    chemin, l'annonce de `relu`). Sinon LÈVE en nommant CHAQUE chemin essayé et ce
+    qu'on y a trouvé : `JournalAbsent` seulement s'il n'est nulle part,
+    `JournalIllisible` dès qu'un des chemins n'a pas pu être lu."""
+    echecs = []
+    for racine in dossiers_de_relecture():
+        essai = chemin(label, job_id, tentative, racine)
+        try:
+            return essai, relu(essai)
+        except JournalIllisible as e:
+            echecs.append(e)
+    absent = all(isinstance(e, JournalAbsent) for e in echecs)
+    raise (JournalAbsent if absent else JournalIllisible)(
+        " ; ".join(str(e) for e in echecs))
 
 
 def _horodatage() -> str:
