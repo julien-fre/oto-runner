@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import re
 import traceback
 from datetime import datetime, timezone
@@ -106,6 +107,30 @@ def preparer() -> str:
             f"journaux par travail : {racine} n'est pas inscriptible — "
             f"poser {_ENV_DIR} sur un répertoire où le worker peut écrire")
     return racine
+
+
+def exiger_le_proprietaire() -> None:
+    """Refuse si le dossier des journaux existe et appartient à un autre compte que
+    celui qui tourne. Ce qu'on y créerait (dossiers 0700, fichiers 0600) resterait
+    fermé à son propriétaire. À appeler avant `preparer`, là où une personne lance
+    la commande sous son propre compte."""
+    racine = os.path.abspath(dossier())
+    try:
+        proprietaire = os.stat(racine).st_uid
+    except FileNotFoundError:
+        return
+    if proprietaire != os.geteuid():
+        raise PermissionError(
+            f"journaux : {racine} appartient au compte {_compte(proprietaire)}, et "
+            f"cette commande tourne sous {_compte(os.geteuid())} — la lancer sous "
+            f"{_compte(proprietaire)}, ou poser {_ENV_DIR} sur un dossier à soi")
+
+
+def _compte(uid: int) -> str:
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return f"uid {uid}"
 
 
 class JournalIllisible(RuntimeError):

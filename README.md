@@ -412,6 +412,10 @@ mêmes outils, même boucle, même journal — se joue de deux façons :
 | le journal JSONL | `passages/<flotte>/<job_id>.<tentative>.jsonl`, **là où le worker tourne** | `passages/<flotte>/direct-<horodatage>-<n>.jsonl`, ici |
 | le bilan | `<flotte>.bilan.json` | `<flotte>.direct-<horodatage>.bilan.json` — même forme |
 
+Le mode direct refuse de démarrer si `OTO_RUNNER_PASSAGES_DIR` désigne un dossier
+qui appartient à un autre compte : ses journaux y seraient fermés aux workers. Le
+lancer sous ce compte, ou poser la variable sur un dossier à soi.
+
 ⚠️ **`workers` ne crée pas de workers — c'est une profondeur de file, pas un
 nombre d'exécutants.** Le champ que porte une flotte déclarée (`workers` côté
 plateforme, `concurrency` dans un YAML) règle **combien de travaux

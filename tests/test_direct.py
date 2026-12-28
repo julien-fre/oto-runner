@@ -335,6 +335,41 @@ def test_la_commande_refuse_de_partir_sans_jeton(monkeypatch, tmp_path):
         direct.main([str(decl)])
 
 
+def _proprietaire_autre(monkeypatch, dossier):
+    """`dossier` appartient à un autre compte que celui qui tourne."""
+    vrai = os.stat
+
+    def stat(chemin, *a, **k):
+        r = vrai(chemin, *a, **k)
+        if str(chemin) == str(dossier):
+            return types.SimpleNamespace(st_uid=r.st_uid + 1)
+        return r
+    monkeypatch.setattr(journal.os, "stat", stat)
+
+
+def test_le_mode_direct_refuse_le_dossier_d_un_autre_compte(monkeypatch, tmp_path):
+    """Refusé avant toute dépense, et rien n'est créé dans le dossier."""
+    dossier = tmp_path / "journaux"
+    dossier.mkdir()
+    monkeypatch.setenv("OTO_TOKEN", "t")
+    monkeypatch.setenv("OTO_RUNNER_PASSAGES_DIR", str(dossier))
+    monkeypatch.setattr(direct, "get_provider",
+                        lambda: pytest.fail("le refus vient avant le fournisseur"))
+    _proprietaire_autre(monkeypatch, dossier)
+    with pytest.raises(SystemExit) as e:
+        direct.main(["banc.yaml"])
+    assert str(dossier) in str(e.value) and "OTO_RUNNER_PASSAGES_DIR" in str(e.value)
+    assert list(dossier.iterdir()) == []
+
+
+def test_son_propre_dossier_ou_un_dossier_a_creer_convient(monkeypatch, tmp_path):
+    monkeypatch.setenv("OTO_RUNNER_PASSAGES_DIR", str(tmp_path))
+    journal.exiger_le_proprietaire()
+    monkeypatch.setenv("OTO_RUNNER_PASSAGES_DIR", str(tmp_path / "neuf"))
+    journal.exiger_le_proprietaire()
+    assert not (tmp_path / "neuf").exists()
+
+
 # ── La concurrence suit la DÉCLARATION, comme le volume ─────────────────────
 # `--concurrence` valait 1 par défaut et écrasait le `concurrency` du YAML sans
 # rien dire. Une flotte déclarée à 4 agents — y compris déclarée depuis le

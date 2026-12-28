@@ -241,6 +241,10 @@ def main(argv=None) -> None:
     if not jeton:
         raise SystemExit("OTO_TOKEN absent : le mode direct tourne sous le jeton du poste, "
                          "qui tient lieu de jeton délégué")
+    try:
+        journal.exiger_le_proprietaire()
+    except PermissionError as e:
+        raise SystemExit(str(e)) from e
     provider = get_provider()
     provider.resolve_key()        # échoue FORT avant le premier travail
     journal.preparer()            # le journal est le contrat : vérifié avant
