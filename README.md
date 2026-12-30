@@ -568,6 +568,10 @@ plateforme ne paie aucun run : sans clé d'org, rien ne part — à lancer en
 clé déposée voit donc ses agents Claude ARRÊTÉS à la réservation, raison écrite — le prix
 de « la plateforme ne paie aucun run ».
 
+**File vide** : le worker attend auprès du backend qu'un travail devienne dû (`op=wait`,
+requête tenue ~20 s) puis réserve ; aucune place de la box n'est tenue pendant ce temps.
+Face à un backend qui ne sert pas `wait`, ou en cas de panne, il dort ~15 s et resonde.
+
 **Essayer sur une org d'abord** : `OTO_RUNNER_ORGS=<org>` — ce worker ne réserve que ces
 orgs. ⚠️ Il ne les réserve pas SEUL : les workers `anthropic` de la boucle maison prennent
 toujours aussi les travaux de ces orgs, l'essai est donc un MÉLANGE. Chaque résultat dit

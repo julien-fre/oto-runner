@@ -299,6 +299,26 @@ class Backend:
             corps["forfait_sonde"] = True
         return self._post("/api/me/runner/jobs", corps).get("job")
 
+    def attendre(self, wait_seconds: int, depot: str = "", org_key_only: bool = False,
+                 org_ids: Optional[list] = None, cursor: Optional[str] = None) -> dict:
+        """Tient une requête ouverte jusqu'à ce qu'un travail devienne dû (`op=wait`) :
+        `{woken, next_cursor}`. Ne réserve rien : `claim` suit, comme avant.
+
+        ⚠️ Exige un backend qui sert `op=wait` : un autre répond 400, et l'appelant dort
+        comme avant (`worker._Attente`)."""
+        corps: dict[str, Any] = {"op": "wait", "wait_seconds": int(wait_seconds)}
+        if depot:
+            corps["provider"] = depot
+        if org_key_only:
+            corps["org_key_only"] = True
+        if org_ids:
+            corps["org_ids"] = [int(o) for o in org_ids]
+        if cursor:
+            corps["cursor"] = cursor
+        # Une attente qui ne revient pas se coupe tôt : le worker ne prend rien pendant.
+        return self._post("/api/me/runner/jobs", corps, wall_s=int(wait_seconds) + 20,
+                          timeout=(10, int(wait_seconds) + 15))
+
     def enqueue(self, kind: str, payload: dict,
                 run_id: Optional[str] = None,
                 fleet_id: Optional[int] = None) -> int:

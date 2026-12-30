@@ -73,7 +73,19 @@ _DECLARES_PAR_LA_ROUTE = {
     # un worker `OTO_RUNNER_SONDE_FORFAIT=1` (et `op=forfait` avec lui) : déployer le
     # backend qui les déclare AVANT de poser la variable.
     "forfait_sonde",
+    # oto-backend, `op=wait` (30/12/2026). Face à un backend qui ne le déclare pas, le
+    # refus fait dormir le worker comme avant (`worker._Attente`) : pas d'ordre imposé.
+    "wait_seconds",
 }
+
+
+def test_l_attente_n_envoie_que_des_champs_declares(_client, monkeypatch):
+    vu = _corps_de(_client, lambda: _client.attendre(
+        20, depot="anthropic", org_key_only=True, org_ids=[7], cursor="abc"), monkeypatch)
+    assert not set(vu["corps"]) - _DECLARES_PAR_LA_ROUTE
+    assert vu["corps"]["op"] == "wait" and vu["corps"]["cursor"] == "abc"
+    nu = _corps_de(_client, lambda: _client.attendre(20), monkeypatch)
+    assert nu["corps"] == {"op": "wait", "wait_seconds": 20}
 
 
 def test_le_claim_n_envoie_que_des_champs_que_la_route_declare(_client, monkeypatch):
