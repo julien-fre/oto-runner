@@ -42,7 +42,7 @@ def test_un_reveil_ne_dort_pas_et_rend_son_curseur(horloge):
     assert [a["cursor"] for a in bk.appels] == [None, "a"]
     assert bk.appels[0]["depot"] == "anthropic" and bk.appels[0]["org_key_only"] is True
     assert bk.appels[0]["org_ids"] == [7]
-    assert all(16 <= a["duree"] <= 24 for a in bk.appels)
+    assert all(12 <= a["duree"] <= 18 for a in bk.appels)
 
 
 @pytest.mark.parametrize("reponse", [
@@ -86,7 +86,7 @@ def test_une_panne_passagere_dort_puis_retente(horloge, statut):
 
 def test_aucune_place_n_est_tenue_pendant_l_attente(monkeypatch):
     """Sur la vraie boucle : la place prise pour réclamer est rendue avant d'attendre."""
-    from tests.test_place_avant_le_travail import _Backend, _Ferme, _lancer
+    from test_place_avant_le_travail import _Backend, _Ferme, _lancer
     monkeypatch.setattr(worker, "_arret_demande", False)
     prov = _Ferme(["a" * 32, "b" * 32])
     vues = []

@@ -569,7 +569,7 @@ clé déposée voit donc ses agents Claude ARRÊTÉS à la réservation, raison 
 de « la plateforme ne paie aucun run ».
 
 **File vide** : le worker attend auprès du backend qu'un travail devienne dû (`op=wait`,
-requête tenue ~20 s) puis réserve ; aucune place de la box n'est tenue pendant ce temps.
+requête tenue ~15 s) puis réserve ; aucune place de la box n'est tenue pendant ce temps.
 Face à un backend qui ne sert pas `wait`, ou en cas de panne, il dort ~15 s et resonde.
 
 **Essayer sur une org d'abord** : `OTO_RUNNER_ORGS=<org>` — ce worker ne réserve que ces

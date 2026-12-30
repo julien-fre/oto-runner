@@ -78,7 +78,8 @@ def _attente_a_vide() -> float:
     return _POLL_S * random.uniform(0.8, 1.2)
 
 
-_ATTENTE_S = 20           # la requête tenue ouverte, à ±20 % (le backend sert 25 s au plus)
+_ATTENTE_S = 15           # la requête tenue ouverte, à ±20 % : le rythme de `_POLL_S`, pour ce
+                          # qui ne réveille pas (forfait libéré, bail expiré, campagne)
 _SANS_ATTENTE_S = 600     # refusée par le backend : on dort comme avant, puis on redemande
 
 
