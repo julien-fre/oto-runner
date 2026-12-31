@@ -570,7 +570,9 @@ de « la plateforme ne paie aucun run ».
 
 **File vide** : le worker attend auprès du backend qu'un travail devienne dû (`op=wait`,
 requête tenue ~15 s) puis réserve ; aucune place de la box n'est tenue pendant ce temps.
-Face à un backend qui ne sert pas `wait`, ou en cas de panne, il dort ~15 s et resonde.
+Un réveil qui ne donne aucun travail se paie d'une pause de 1 à 3 s, doublée à chaque fois
+jusqu'à ~15 s, remise à zéro dès qu'un travail est pris ou que la file est calme. Face à un
+backend qui ne sert pas `wait`, ou en cas de panne, il dort ~15 s et resonde.
 
 **Essayer sur une org d'abord** : `OTO_RUNNER_ORGS=<org>` — ce worker ne réserve que ces
 orgs. ⚠️ Il ne les réserve pas SEUL : les workers `anthropic` de la boucle maison prennent

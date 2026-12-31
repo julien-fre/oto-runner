@@ -80,6 +80,8 @@ def _attente_a_vide() -> float:
 
 _ATTENTE_S = 15           # la requête tenue ouverte, à ±20 % : le rythme de `_POLL_S`, pour ce
                           # qui ne réveille pas (forfait libéré, bail expiré, campagne)
+_PAUSE_S = (1, 3)         # après un réveil qui n'a rien donné ; double à chaque fois, au plus
+                          # `_attente_a_vide()`
 _SANS_ATTENTE_S = 600     # refusée par le backend : on dort comme avant, puis on redemande
 
 
@@ -93,6 +95,13 @@ class _Attente:
     n'avance pas. Une attente qui revient aussitôt sans dormir ferait une boucle serrée de
     réservations, sur toute la box.
 
+    ⚠️ **Un réveil ne promet rien** : le travail peut être à un autre worker, ou imprenable
+    (forfait en pause, travail réservé à la ferme). Si de tels travaux deviennent dus sans
+    cesse, chaque attente réveille aussitôt. Un réveil suivi d'une réservation vide se paie
+    donc d'une pause aléatoire, qui double jusqu'au rythme du sondage. Elle repart de zéro
+    dès qu'un travail est pris (`travail_pris`) ou qu'une attente va à son terme : la file
+    est redevenue calme. Rien n'est manqué pendant la pause, le curseur ne bouge pas.
+
     Aucune place de la box n'est tenue pendant l'attente : elle est rendue avant, et
     redemandée après."""
 
@@ -101,10 +110,24 @@ class _Attente:
         self.args = {"depot": depot, "org_key_only": cles_seules, "org_ids": orgs}
         self.curseur: Optional[str] = None
         self.dormir_jusqu_a = 0.0
+        self.reveille = False     # la dernière attente a fini par un réveil
+        self.reveils_vides = 0    # réveils d'affilée qui n'ont rien donné
 
     def __call__(self, backend) -> None:
+        """Appelé après une réservation VIDE, et seulement là."""
+        if self.reveille:
+            self.reveille = False
+            # L'exposant est borné : au-delà, le plafond gagne toujours.
+            pause = random.uniform(*_PAUSE_S) * 2 ** min(self.reveils_vides, 4)
+            self.reveils_vides += 1
+            time.sleep(min(pause, _attente_a_vide()))
+            if _arret_demande:
+                return
         if not self._attendu(backend):
             time.sleep(_attente_a_vide())
+
+    def travail_pris(self) -> None:
+        self.reveille, self.reveils_vides = False, 0
 
     def _attendu(self, backend) -> bool:
         """Vrai si le backend a tenu l'attente (réveil, ou temps écoulé)."""
@@ -114,7 +137,16 @@ class _Attente:
         duree = max(1, round(_ATTENTE_S * random.uniform(0.8, 1.2)))
         debut = time.monotonic()
         try:
-            d = attendre(duree, cursor=self.curseur, **self.args)
+            try:
+                d = attendre(duree, cursor=self.curseur, **self.args)
+            except BackendError as e:
+                if e.status != 400 or not self.curseur:
+                    raise
+                # Peut-être le seul curseur (illisible pour ce backend) : une fois sans lui,
+                # avant de conclure que l'attente n'est pas servie.
+                logger.info("attente refusée avec son curseur (%s) — réessayée sans", e)
+                self.curseur, debut = None, time.monotonic()
+                d = attendre(duree, cursor=None, **self.args)
         except BackendError as e:
             if e.status in (400, 403, 404, 422):
                 self.curseur = None      # un curseur refusé ne se représente pas
@@ -126,8 +158,12 @@ class _Attente:
             return False
         avant, self.curseur = self.curseur, d.get("next_cursor")
         if d.get("woken") is True:
-            return bool(self.curseur) and self.curseur != avant
-        return d.get("woken") is False and time.monotonic() - debut >= duree / 2
+            self.reveille = bool(self.curseur) and self.curseur != avant
+            return self.reveille
+        tenue = d.get("woken") is False and time.monotonic() - debut >= duree / 2
+        if tenue:
+            self.reveils_vides = 0
+        return tenue
 
 
 def _modele_courant(provider) -> str:
@@ -1196,6 +1232,7 @@ def main() -> None:
                     provider.lacher_place()     # sans travail, la place revient tout de suite
                 attente(backend)
                 continue
+            attente.travail_pris()
             # ⚠️ Testé APRÈS le claim : entre la décision de réserver et le retour du
             # backend, le signal a pu arriver. Rendre la ligne tout de suite vaut
             # mieux que la garder sous bail pendant que l'agent s'éteint.
@@ -1231,6 +1268,7 @@ def _boucle_des_recettes(backend: Backend) -> None:
         if not job:
             attente(backend)
             continue
+        attente.travail_pris()
         if _arret_demande:
             logger.info("arrêt demandé pendant la réservation — job %s rendu à la "
                         "file sans être entamé", job.get("id"))

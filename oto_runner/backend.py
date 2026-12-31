@@ -147,7 +147,18 @@ class Backend:
                 attente = None
             raise BackendError(f"{chemin} → {r.status_code} : {str(detail)[:300]}",
                                status=r.status_code, code=code, retry_after=attente)
-        return r.json() if r.content else {}
+        if not r.content:
+            return {}
+        # Un 200 qui n'est pas un objet JSON (page HTML d'un intermédiaire, `[]`) est une
+        # réponse PERDUE, comme une coupure : `status=None`, les appelants la traitent déjà.
+        try:
+            recu = r.json()
+        except ValueError:
+            recu = None
+        if not isinstance(recu, dict):
+            raise BackendError(f"{chemin} → {r.status_code} illisible, objet JSON attendu : "
+                               f"{r.text[:200]!r}", status=None)
+        return recu
 
     def _patch(self, chemin: str, corps: dict,
                org: Optional[int] = None) -> dict:
